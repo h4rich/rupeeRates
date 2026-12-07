@@ -1,0 +1,135 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1100 540" width="1100" height="540" role="img" aria-label="How RupeeRates Works Architecture Diagram">
+  <defs>
+    <style>
+      .title { font: 700 22px 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #0f172a; }
+      .subtitle { font: 400 13px 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #64748b; }
+      .box-title { font: 700 15px 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #0f172a; }
+      .box-title-light { font: 700 15px 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #ffffff; }
+      .box-text { font: 400 12.5px 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #334155; }
+      .box-text-light { font: 400 12.5px 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #cbd5e1; }
+      .mono { font: 600 11.5px 'JetBrains Mono', ui-monospace, monospace; fill: #0f766e; }
+      .arrow-label { font: 600 11.5px 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #334155; }
+      .step-badge { font: 700 11px 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; fill: #ffffff; }
+    </style>
+    <marker id="arrow-teal" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#0f766e" />
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#d97706" />
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
+    </marker>
+    <filter id="shadow" x="-5%" y="-5%" width="110%" height="115%">
+      <feDropShadow dx="0" dy="4" stdDeviation="6" flood-color="#0f172a" flood-opacity="0.07" />
+    </filter>
+  </defs>
+
+  <!-- Canvas -->
+  <rect width="1100" height="540" rx="16" fill="#f8fafc" stroke="#e2e8f0" stroke-width="1.5" />
+
+  <!-- Header -->
+  <text x="36" y="46" class="title">How RupeeRates Works</text>
+  <text x="36" y="68" class="subtitle">End-to-end request lifecycle across the Responsive UI, FastAPI Backend, 10-Min Memory Cache, SQLite, and Frankfurter API</text>
+
+  <!-- 1. Browser Client -->
+  <g filter="url(#shadow)">
+    <rect x="36" y="120" width="240" height="310" rx="14" fill="#ffffff" stroke="#cbd5e1" stroke-width="1.5" />
+    <rect x="36" y="120" width="240" height="52" rx="14" fill="#0f172a" />
+    <rect x="36" y="154" width="240" height="18" fill="#0f172a" />
+    <text x="54" y="151" class="box-title-light">1. Browser UI &amp; /docs</text>
+
+    <text x="54" y="198" class="box-text" font-weight="600">static/index.html + app.js</text>
+    <text x="54" y="222" class="box-text">• Currency Converter (INR → USD)</text>
+    <text x="54" y="244" class="box-text">• 30-Day Trend Chart (Chart.js)</text>
+    <text x="54" y="266" class="box-text">• Favourite Pairs Dashboard</text>
+    <text x="54" y="288" class="box-text">• Last 20 Conversions Table</text>
+    <text x="54" y="310" class="box-text">• Responsive (Desktop → Mobile)</text>
+
+    <rect x="54" y="335" width="204" height="74" rx="10" fill="#f0fdfa" stroke="#99f6e4" />
+    <text x="68" y="357" class="mono">Swagger UI: /docs</text>
+    <text x="68" y="376" class="box-text">Interactive OpenAPI docs</text>
+    <text x="68" y="394" class="box-text">for every JSON endpoint</text>
+  </g>
+
+  <!-- 2. FastAPI Backend -->
+  <g filter="url(#shadow)">
+    <rect x="374" y="105" width="280" height="340" rx="14" fill="#ffffff" stroke="#0f766e" stroke-width="2" />
+    <rect x="374" y="105" width="280" height="52" rx="14" fill="#0f766e" />
+    <rect x="374" y="139" width="280" height="18" fill="#0f766e" />
+    <text x="392" y="136" class="box-title-light">2. FastAPI Server (Python)</text>
+
+    <text x="392" y="182" class="box-text" font-weight="600">app/main.py &amp; app/routes/</text>
+    <text x="392" y="206" class="mono">GET  /api/currencies</text>
+    <text x="392" y="226" class="mono">GET  /api/convert</text>
+    <text x="392" y="246" class="mono">GET  /api/rates/latest</text>
+    <text x="392" y="266" class="mono">GET  /api/rates/history</text>
+    <text x="392" y="286" class="mono">CRUD /api/favourites</text>
+    <text x="392" y="306" class="mono">GET  /api/history</text>
+    <text x="392" y="326" class="mono">GET  /api/health</text>
+
+    <rect x="392" y="344" width="244" height="82" rx="10" fill="#fef2f2" stroke="#fecaca" />
+    <text x="406" y="366" class="box-title" style="font-size:13px; fill:#991b1b;">Friendly Error Guard</text>
+    <text x="406" y="386" class="box-text">• Unknown currency → HTTP 400</text>
+    <text x="406" y="404" class="box-text">• Amount ≤ 0 / NaN → HTTP 400</text>
+    <text x="406" y="420" class="box-text">• API timeout/down → HTTP 503</text>
+  </g>
+
+  <!-- 3A. 10-Min Memory Cache -->
+  <g filter="url(#shadow)">
+    <rect x="760" y="96" width="304" height="114" rx="14" fill="#ffffff" stroke="#f59e0b" stroke-width="1.8" />
+    <rect x="760" y="96" width="304" height="40" rx="14" fill="#fffbeb" />
+    <text x="778" y="122" class="box-title" style="fill:#b45309;">3A. 10-Min In-Memory Cache</text>
+    <text x="778" y="156" class="box-text">app/cache.py (TTL = 600s, thread-safe)</text>
+    <text x="778" y="176" class="box-text">• Same rate within 10 min → Cache Hit</text>
+    <text x="778" y="195" class="box-text">• Returns cached: true (no API call)</text>
+  </g>
+
+  <!-- 3B. Frankfurter API -->
+  <g filter="url(#shadow)">
+    <rect x="760" y="232" width="304" height="114" rx="14" fill="#ffffff" stroke="#059669" stroke-width="1.8" />
+    <rect x="760" y="232" width="304" height="40" rx="14" fill="#ecfdf5" />
+    <text x="778" y="258" class="box-title" style="fill:#047857;">3B. Frankfurter Public API</text>
+    <text x="778" y="292" class="box-text">https://api.frankfurter.dev/v1 (No Key)</text>
+    <text x="778" y="312" class="box-text">• Called only on Cache Miss</text>
+    <text x="778" y="331" class="box-text">• Live rates, currencies, 30-day history</text>
+  </g>
+
+  <!-- 3C. SQLite Database -->
+  <g filter="url(#shadow)">
+    <rect x="760" y="368" width="304" height="122" rx="14" fill="#ffffff" stroke="#475569" stroke-width="1.8" />
+    <rect x="760" y="368" width="304" height="40" rx="14" fill="#f1f5f9" />
+    <text x="778" y="394" class="box-title" style="fill:#1e293b;">3C. SQLite (rupeerates.db)</text>
+    <text x="778" y="428" class="box-text">app/database.py (Local Persistence)</text>
+    <text x="778" y="448" class="box-text">• favourite_pairs: save, list, delete</text>
+    <text x="778" y="467" class="box-text">• conversion_history: auto-pruned last 20</text>
+  </g>
+
+  <!-- Connectors -->
+  <!-- UI <-> FastAPI -->
+  <line x1="278" y1="255" x2="370" y2="255" stroke="#0f766e" stroke-width="2.4" marker-end="url(#arrow-teal)" />
+  <line x1="372" y1="285" x2="280" y2="285" stroke="#0f766e" stroke-width="2.4" marker-end="url(#arrow-teal)" />
+  <text x="292" y="246" class="arrow-label">fetch /api/*</text>
+  <text x="288" y="303" class="arrow-label">JSON response</text>
+
+  <!-- FastAPI <-> Cache -->
+  <path d="M 656 175 L 754 150" fill="none" stroke="#d97706" stroke-width="2.2" marker-end="url(#arrow-amber)" />
+  <text x="666" y="146" class="arrow-label" style="fill:#b45309;">Check TTL</text>
+
+  <!-- FastAPI -> Frankfurter -->
+  <line x1="656" y1="288" x2="754" y2="288" stroke="#0f766e" stroke-width="2.2" marker-end="url(#arrow-teal)" />
+  <text x="665" y="278" class="arrow-label" style="fill:#047857;">Cache Miss</text>
+
+  <!-- Frankfurter -> Cache store hint -->
+  <path d="M 912 230 L 912 214" fill="none" stroke="#d97706" stroke-width="2" marker-end="url(#arrow-amber)" />
+
+  <!-- FastAPI <-> SQLite -->
+  <path d="M 656 392 L 754 425" fill="none" stroke="#475569" stroke-width="2.2" marker-end="url(#arrow-slate)" />
+  <text x="664" y="426" class="arrow-label" style="fill:#334155;">Save / Query</text>
+
+  <!-- Footer Strip -->
+  <rect x="36" y="468" width="618" height="44" rx="10" fill="#ffffff" stroke="#e2e8f0" />
+  <circle cx="58" cy="490" r="10" fill="#0f766e" />
+  <text x="55" y="494" class="step-badge">i</text>
+  <text x="78" y="494" class="box-text">Repeat requests within 10 minutes return from memory in &lt;1 ms; conversions auto-save to SQLite (last 20).</text>
+</svg>

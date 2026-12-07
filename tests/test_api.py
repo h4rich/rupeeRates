@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+from pathlib import Path
+import httpx
+from fastapi.testclient import TestClient
+
+from app.cache import MemoryCache
+from app.config import Settings
+from app.main import create_app
+from app.services.frankfurter import FrankfurterService
+
+
+def make_mock_transport(call_counts: dict[str, int], *, fail_mode: bool = False) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        call_counts[path] = call_counts.get(path, 0) + 1
+
+        if fail_mode:
+            raise httpx.ConnectError("Simulated Frankfurter outage", request=request)
+
+        if path.endswith("/currencies"):
+            return httpx.Response(
+                200,
+                json={
+                    "INR": "Indian Rupee",
+                    "USD": "United States Dollar",
+                    "EUR": "Euro",
+                    "GBP": "British Pound",
+                },
+            )
+
+        if path.endswith("/latest"):
+            base = request.url.params.get("base", "EUR")
+            symbols = request.url.params.get("symbols", "USD")
+            rate_table = {
+                ("INR", "USD"): 0.010756,
+                ("USD", "INR"): 92.9714,
+                ("INR", "EUR"): 0.009912,
+                ("INR", "GBP"): 0.008451,
+            }
+            rate = rate_table.get((base, symbols), 1.25)
+            return httpx.Response(
+                200,
+                json={
+                    "amount": 1.0,
+                    "base": base,
+                    "date": "2026-12-03",
+                    "rates": {symbols: rate},
+                },
+            )
+
+        if ".." in path:
+            symbols = request.url.params.get("symbols", "USD")
+            return httpx.Response(
+                200,
+                json={
+                    "amount": 1.0,
+                    "base": request.url.params.get("base", "INR"),
+                    "start_date": "2026-11-03",
+                    "end_date": "2026-12-03",
+                    "rates": {
+                        "2026-11-03": {symbols: 0.01055},
+                        "2026-11-18": {symbols: 0.01070},
+                        "2026-12-03": {symbols: 0.01076},
+                    },
+                },
+            )
+
+        return httpx.Response(404, json={"message": "not found"})
+
+    return httpx.MockTransport(handler)
+
+
+def build_test_client(tmp_path: Path, *, ttl_seconds: int = 600, fail_mode: bool = False):
+    call_counts: dict[str, int] = {}
+    db_path = tmp_path / "test_rupeerates.db"
+    settings = Settings(db_path=db_path, cache_ttl_seconds=ttl_seconds)
+    service = FrankfurterService(
+        base_url="https://api.frankfurter.dev/v1",
+        cache=MemoryCache(default_ttl_seconds=ttl_seconds),
+        transport=make_mock_transport(call_counts, fail_mode=fail_mode),
+    )
+    app = create_app(settings=settings, frankfurter_service=service)
+    return TestClient(app), call_counts, service
+
+
+def test_currencies_and_caching(tmp_path: Path) -> None:
+    client, calls, _ = build_test_client(tmp_path)
+
+    res1 = client.get("/api/currencies")
+    assert res1.status_code == 200
+    body1 = res1.json()
+    assert body1["success"] is True
+    assert body1["data"]["count"] == 4
+    assert body1["data"]["cached"] is False
+
+    res2 = client.get("/api/currencies")
+    assert res2.status_code == 200
+    assert res2.json()["data"]["cached"] is True
+    assert calls["/v1/currencies"] == 1
+
+
+def test_convert_and_10min_rate_cache(tmp_path: Path) -> None:
+    client, calls, _ = build_test_client(tmp_path)
+
+    res1 = client.get("/api/convert", params={"from": "INR", "to": "USD", "amount": 1000})
+    assert res1.status_code == 200
+    data1 = res1.json()["data"]
+    assert data1["from"] == "INR"
+    assert data1["to"] == "USD"
+    assert data1["amount"] == 1000.0
+    assert data1["rate"] == 0.010756
+    assert data1["converted_amount"] == 10.756
+    assert data1["cached"] is False
+    assert calls["/v1/latest"] == 1
+
+    # Second call for same pair within 10 minutes must come from memory, not the API
+    res2 = client.get("/api/convert", params={"from": "INR", "to": "USD", "amount": 2500})
+    assert res2.status_code == 200
+    data2 = res2.json()["data"]
+    assert data2["converted_amount"] == 26.89
+    assert data2["cached"] is True
+    assert calls["/v1/latest"] == 1
+
+
+def test_conversion_history_keeps_last_20(tmp_path: Path) -> None:
+    client, _, _ = build_test_client(tmp_path)
+
+    for i in range(1, 26):
+        res = client.get("/api/convert", params={"from": "INR", "to": "USD", "amount": i * 10})
+        assert res.status_code == 200
+
+    hist_res = client.get("/api/history")
+    assert hist_res.status_code == 200
+    history = hist_res.json()["data"]["history"]
+    assert len(history) == 20
+    # Newest first: 250 down to 60
+    assert history[0]["amount"] == 250.0
+    assert history[-1]["amount"] == 60.0
+
+    clear_res = client.delete("/api/history")
+    assert clear_res.status_code == 200
+    assert clear_res.json()["data"]["deleted_count"] == 20
+
+
+def test_favourites_sqlite_crud(tmp_path: Path) -> None:
+    client, _, _ = build_test_client(tmp_path)
+
+    create_res = client.post("/api/favourites", json={"from": "inr", "to": "usd"})
+    assert create_res.status_code == 201
+    created = create_res.json()["data"]
+    assert created["from"] == "INR"
+    assert created["to"] == "USD"
+    assert created["rate"] == 0.010756
+    pair_id = created["id"]
+
+    # Duplicate rejected cleanly with 409
+    dup_res = client.post("/api/favourites", json={"from": "INR", "to": "USD"})
+    assert dup_res.status_code == 409
+    assert dup_res.json()["success"] is False
+    assert dup_res.json()["error"]["code"] == "PAIR_ALREADY_EXISTS"
+
+    # List returns saved pair with live/cached rate
+    list_res = client.get("/api/favourites")
+    assert list_res.status_code == 200
+    favs = list_res.json()["data"]["favourites"]
+    assert len(favs) == 1
+    assert favs[0]["id"] == pair_id
+
+    # Delete works and subsequent delete returns friendly 404
+    del_res = client.delete(f"/api/favourites/{pair_id}")
+    assert del_res.status_code == 200
+    assert del_res.json()["data"]["deleted_id"] == pair_id
+
+    missing_res = client.delete(f"/api/favourites/{pair_id}")
+    assert missing_res.status_code == 404
+    assert missing_res.json()["error"]["code"] == "FAVOURITE_NOT_FOUND"
+
+
+def test_rate_history_30_days(tmp_path: Path) -> None:
+    client, _, _ = build_test_client(tmp_path)
+
+    res = client.get("/api/rates/history", params={"from": "INR", "to": "USD", "days": 30})
+    assert res.status_code == 200
+    data = res.json()["data"]
+    assert data["from"] == "INR"
+    assert data["to"] == "USD"
+    assert len(data["series"]) == 3
+    assert data["stats"]["min"] == 0.01055
+    assert data["stats"]["max"] == 0.01076
+
+
+def test_friendly_errors_for_bad_inputs_and_api_down(tmp_path: Path) -> None:
+    client, _, _ = build_test_client(tmp_path)
+
+    # Unknown currency
+    res_unknown = client.get("/api/convert", params={"from": "INR", "to": "XYZ", "amount": 100})
+    assert res_unknown.status_code == 400
+    assert res_unknown.json()["success"] is False
+    assert res_unknown.json()["error"]["code"] == "UNKNOWN_CURRENCY"
+
+    # Zero amount
+    res_zero = client.get("/api/convert", params={"from": "INR", "to": "USD", "amount": 0})
+    assert res_zero.status_code == 400
+    assert res_zero.json()["error"]["code"] == "NON_POSITIVE_AMOUNT"
+
+    # Negative amount
+    res_neg = client.get("/api/convert", params={"from": "INR", "to": "USD", "amount": -50})
+    assert res_neg.status_code == 400
+    assert res_neg.json()["error"]["code"] == "NON_POSITIVE_AMOUNT"
+
+    # Non-numeric amount
+    res_nan = client.get("/api/convert", params={"from": "INR", "to": "USD", "amount": "abc"})
+    assert res_nan.status_code == 400
+    assert res_nan.json()["error"]["code"] == "INVALID_AMOUNT"
+
+    # Upstream API down returns friendly 503 and never crashes
+    down_client, _, _ = build_test_client(tmp_path / "down", fail_mode=True)
+    res_down = down_client.get("/api/currencies")
+    assert res_down.status_code == 503
+    assert res_down.json()["success"] is False
+    assert res_down.json()["error"]["code"] == "UPSTREAM_API_UNAVAILABLE"
+
+
+def test_openapi_docs_include_all_json_endpoints(tmp_path: Path) -> None:
+    client, _, _ = build_test_client(tmp_path)
+
+    docs_res = client.get("/docs")
+    assert docs_res.status_code == 200
+
+    spec_res = client.get("/openapi.json")
+    assert spec_res.status_code == 200
+    paths = spec_res.json()["paths"]
+
+    expected_paths = {
+        "/api/health",
+        "/api/currencies",
+        "/api/convert",
+        "/api/rates/latest",
+        "/api/rates/history",
+        "/api/favourites",
+        "/api/favourites/{pair_id}",
+        "/api/history",
+    }
+    assert expected_paths.issubset(set(paths.keys()))

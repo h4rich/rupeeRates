@@ -1,0 +1,211 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>RupeeRates — Currency Converter &amp; Rate Tracker</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.8/dist/chart.umd.min.js" defer></script>
+    <script src="/static/app.js" defer></script>
+  </head>
+  <body>
+    <header class="site-header">
+      <div class="container header-inner">
+        <div class="brand">
+          <div class="brand-icon" aria-hidden="true">₹</div>
+          <div>
+            <h1>RupeeRates</h1>
+            <p class="brand-subtitle">Currency Converter &amp; 30-Day Rate Tracker</p>
+          </div>
+        </div>
+
+        <div class="header-actions">
+          <div class="status-pill" id="db-pill" title="SQLite persistence status">
+            <span class="dot" id="db-dot"></span>
+            <span id="db-status-text">SQLite Checking...</span>
+          </div>
+
+          <div class="status-pill" title="10-minute in-memory rate cache hits">
+            <span id="cache-hits-text">10m Cache Hits: 0</span>
+          </div>
+
+          <a href="/docs" target="_blank" rel="noreferrer" class="docs-link">
+            API Docs (/docs)
+          </a>
+        </div>
+      </div>
+    </header>
+
+    <main class="container main-content">
+      <div id="global-alert" class="alert alert-error hidden" role="alert"></div>
+
+      <div class="top-grid">
+        <!-- Currency Converter -->
+        <section class="card converter-card">
+          <div class="card-header">
+            <div>
+              <h2>Currency Converter</h2>
+              <p class="card-subtitle">Live rates via Frankfurter API (10-min memory cache)</p>
+            </div>
+            <span id="result-cache-badge" class="badge hidden"></span>
+          </div>
+
+          <form id="converter-form" class="converter-form" novalidate>
+            <div class="field">
+              <label for="amount-input">Amount</label>
+              <input
+                id="amount-input"
+                type="number"
+                step="any"
+                value="1000"
+                placeholder="e.g. 1000"
+                class="input mono-input"
+              />
+            </div>
+
+            <div class="currency-row">
+              <div class="field">
+                <label for="from-select">From</label>
+                <select id="from-select" class="select"></select>
+              </div>
+
+              <button
+                type="button"
+                id="swap-btn"
+                class="swap-btn"
+                title="Swap currencies"
+                aria-label="Swap source and target currencies"
+              >
+                <span class="swap-icon" aria-hidden="true">⇄</span>
+                <span class="swap-label">Swap currencies</span>
+              </button>
+
+              <div class="field">
+                <label for="to-select">To</label>
+                <select id="to-select" class="select"></select>
+              </div>
+            </div>
+
+            <div class="converter-actions">
+              <button type="submit" id="convert-btn" class="btn btn-primary">
+                Convert Now
+              </button>
+              <button type="button" id="save-fav-btn" class="btn btn-secondary">
+                Save Favourite
+              </button>
+            </div>
+          </form>
+
+          <div id="converter-error" class="alert alert-error hidden" role="alert"></div>
+
+          <div id="conversion-result" class="conversion-result hidden">
+            <div class="result-main">
+              <span id="result-from" class="result-from"></span>
+              <strong id="result-to" class="result-to mono"></strong>
+            </div>
+            <div id="result-meta" class="result-meta mono"></div>
+          </div>
+        </section>
+
+        <!-- 30-Day Rate History Chart -->
+        <section class="card chart-card">
+          <div class="card-header">
+            <div>
+              <h2>
+                30-Day Rate Trend:
+                <span id="chart-pair-title" class="pair-highlight">INR → USD</span>
+              </h2>
+              <p id="chart-date-range" class="card-subtitle">Loading 30-day history...</p>
+            </div>
+            <span id="chart-delta-pill" class="delta-pill hidden"></span>
+          </div>
+
+          <div id="chart-stats" class="stats-row hidden">
+            <div class="stat-box">
+              <span class="stat-label">30D Low</span>
+              <strong id="stat-min" class="mono">—</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">30D High</span>
+              <strong id="stat-max" class="mono">—</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">30D Avg</span>
+              <strong id="stat-avg" class="mono">—</strong>
+            </div>
+            <div class="stat-box">
+              <span class="stat-label">Latest</span>
+              <strong id="stat-latest" class="mono">—</strong>
+            </div>
+          </div>
+
+          <div class="chart-container">
+            <div id="chart-state" class="chart-state">Loading 30-day exchange rate history...</div>
+            <div id="chart-error" class="alert alert-error hidden" role="alert"></div>
+            <canvas id="rate-history-chart"></canvas>
+          </div>
+        </section>
+      </div>
+
+      <!-- Favourite Pairs Dashboard -->
+      <section class="card dashboard-section">
+        <div class="dashboard-header">
+          <div>
+            <h2>★ Favourite Pairs Dashboard</h2>
+            <p class="card-subtitle">
+              Saved in SQLite • Click any card to view its 30-day Chart.js trend
+            </p>
+          </div>
+
+          <div class="dashboard-controls">
+            <form id="add-fav-form" class="add-pair-form">
+              <select id="fav-from-select" class="select select-compact" aria-label="Favourite source currency"></select>
+              <span class="arrow-sep">→</span>
+              <select id="fav-to-select" class="select select-compact" aria-label="Favourite target currency"></select>
+              <button type="submit" id="add-fav-btn" class="btn btn-primary btn-sm">+ Add Pair</button>
+            </form>
+            <button type="button" id="refresh-favs-btn" class="btn btn-ghost btn-sm">
+              ↻ Refresh
+            </button>
+          </div>
+        </div>
+
+        <div id="fav-error" class="alert alert-error hidden" role="alert"></div>
+        <div id="favourites-container"></div>
+      </section>
+
+      <!-- Last 20 Conversions -->
+      <section class="card history-section">
+        <div class="card-header">
+          <div>
+            <h2>Recent Conversions (Last 20)</h2>
+            <p class="card-subtitle">Automatically saved to SQLite on every conversion</p>
+          </div>
+          <button type="button" id="clear-history-btn" class="btn btn-ghost btn-sm hidden">
+            Clear History
+          </button>
+        </div>
+
+        <div id="history-container"></div>
+      </section>
+    </main>
+
+    <footer class="site-footer">
+      <div class="container footer-inner">
+        <span>RupeeRates — Python, FastAPI, SQLite &amp; Chart.js</span>
+        <span>
+          Rates by
+          <a href="https://frankfurter.dev/" target="_blank" rel="noreferrer">Frankfurter API</a>
+          • 10-minute in-memory cache •
+          <a href="/docs" target="_blank" rel="noreferrer">/docs</a>
+        </span>
+      </div>
+    </footer>
+  </body>
+</html>
