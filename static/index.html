@@ -35,6 +35,11 @@
             <span id="cache-hits-text">10m Cache Hits: 0</span>
           </div>
 
+          <div class="status-pill" title="Google Gemini AI Copilot status">
+            <span class="dot" id="ai-dot"></span>
+            <span id="ai-status-text">Gemini AI Checking...</span>
+          </div>
+
           <a href="/docs" target="_blank" rel="noreferrer" class="docs-link">
             API Docs (/docs)
           </a>
@@ -152,6 +157,124 @@
           </div>
         </section>
       </div>
+
+      <!-- AI FX Copilot & Rate Timing Advisor (Gemini) -->
+      <section class="card ai-section">
+        <div class="card-header">
+          <div>
+            <h2>✦ Gemini AI FX Copilot &amp; Timing Advisor</h2>
+            <p class="card-subtitle">
+              Grounded in live Frankfurter 30-day trends, volatility metrics &amp; your SQLite favourites
+            </p>
+          </div>
+          <span id="ai-model-badge" class="badge badge-ai">Gemini 3.5 Flash Lite</span>
+        </div>
+
+        <div class="ai-grid">
+          <!-- Left: Rate Timing Advisor -->
+          <div class="ai-panel">
+            <div class="ai-panel-header">
+              <div>
+                <h3>Rate Timing &amp; Volatility Insight</h3>
+                <p class="ai-panel-sub">Analyzes 30-day percentile, average &amp; volatility for your active pair</p>
+              </div>
+              <button type="button" id="ai-insight-btn" class="btn btn-primary btn-sm">
+                Analyze INR → USD
+              </button>
+            </div>
+
+            <div id="ai-insight-error" class="alert alert-error hidden" role="alert"></div>
+
+            <div id="ai-insight-empty" class="ai-placeholder">
+              Click <strong>Analyze</strong> to get a Gemini-powered conversion timing signal, volatility check, and strategy tip grounded in the 30-day chart.
+            </div>
+
+            <div id="ai-insight-result" class="ai-insight-card hidden">
+              <div class="ai-signal-row">
+                <span id="ai-timing-badge" class="signal-pill">NEUTRAL</span>
+                <span id="ai-volatility-badge" class="badge badge-xs badge-live">LOW VOLATILITY</span>
+                <span id="ai-insight-cache" class="badge badge-xs badge-cache hidden">Cached</span>
+              </div>
+
+              <h4 id="ai-insight-headline" class="ai-headline"></h4>
+              <p id="ai-insight-summary" class="ai-summary"></p>
+
+              <div class="ai-metrics-row">
+                <div class="ai-metric">
+                  <span>30D Position</span>
+                  <strong id="ai-metric-percentile" class="mono">—</strong>
+                </div>
+                <div class="ai-metric">
+                  <span>Vs 30D Avg</span>
+                  <strong id="ai-metric-vs-avg" class="mono">—</strong>
+                </div>
+                <div class="ai-metric">
+                  <span>Daily Vol</span>
+                  <strong id="ai-metric-vol" class="mono">—</strong>
+                </div>
+                <div class="ai-metric">
+                  <span>Momentum</span>
+                  <strong id="ai-metric-momentum" class="mono">—</strong>
+                </div>
+              </div>
+
+              <ul id="ai-insight-drivers" class="ai-drivers"></ul>
+
+              <div class="ai-tip-box">
+                <strong>Strategy Tip:</strong> <span id="ai-insight-tip"></span>
+              </div>
+              <p id="ai-insight-disclaimer" class="ai-disclaimer"></p>
+            </div>
+          </div>
+
+          <!-- Right: Natural-Language FX Copilot -->
+          <div class="ai-panel">
+            <div class="ai-panel-header">
+              <div>
+                <h3>Ask FX Copilot</h3>
+                <p class="ai-panel-sub">Ask in plain English — converts &amp; compares using verified live data</p>
+              </div>
+            </div>
+
+            <form id="ai-ask-form" class="ai-ask-form">
+              <input
+                id="ai-ask-input"
+                type="text"
+                class="input"
+                maxlength="500"
+                placeholder="e.g. Convert 25000 INR to EUR &amp; GBP and compare with 30-day avg"
+              />
+              <button type="submit" id="ai-ask-btn" class="btn btn-primary btn-sm">
+                Ask Gemini
+              </button>
+            </form>
+
+            <div class="ai-prompt-chips">
+              <button type="button" class="preset-chip ai-chip" data-prompt="Convert 25000 INR to EUR and GBP and compare with 30-day average">
+                25k INR → EUR &amp; GBP
+              </button>
+              <button type="button" class="preset-chip ai-chip" data-prompt="Summarize my saved favourite pairs and which moved most in 30 days">
+                Compare my favourites
+              </button>
+              <button type="button" class="preset-chip ai-chip" data-prompt="How much is 1500 USD in INR and JPY today?">
+                1500 USD → INR &amp; JPY
+              </button>
+            </div>
+
+            <div id="ai-ask-error" class="alert alert-error hidden" role="alert"></div>
+
+            <div id="ai-ask-result" class="ai-ask-result hidden">
+              <div class="ai-ask-meta">
+                <span id="ai-ask-intent" class="badge badge-xs badge-live">CONVERT</span>
+                <span id="ai-ask-cache" class="badge badge-xs badge-cache hidden">Cached</span>
+              </div>
+              <p id="ai-ask-answer" class="ai-answer-text"></p>
+              <div id="ai-ask-conversions" class="ai-conversions-grid hidden"></div>
+              <div id="ai-ask-sources" class="ai-sources"></div>
+            </div>
+          </div>
+        </div>
+      </section>
 
       <!-- Favourite Pairs Dashboard -->
       <section class="card dashboard-section">

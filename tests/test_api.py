@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import json
 from pathlib import Path
 import httpx
 from fastapi.testclient import TestClient
 
 from app.cache import MemoryCache
 from app.config import Settings
+from app.database import Database
 from app.main import create_app
 from app.services.frankfurter import FrankfurterService
+from app.services.gemini_advisor import GeminiFXService
 
 
 def make_mock_transport(call_counts: dict[str, int], *, fail_mode: bool = False) -> httpx.MockTransport:
@@ -71,16 +74,37 @@ def make_mock_transport(call_counts: dict[str, int], *, fail_mode: bool = False)
     return httpx.MockTransport(handler)
 
 
-def build_test_client(tmp_path: Path, *, ttl_seconds: int = 600, fail_mode: bool = False):
+def build_test_client(
+    tmp_path: Path,
+    *,
+    ttl_seconds: int = 600,
+    fail_mode: bool = False,
+    gemini_api_key: str = "",
+    generate_fn=None,
+):
     call_counts: dict[str, int] = {}
     db_path = tmp_path / "test_rupeerates.db"
-    settings = Settings(db_path=db_path, cache_ttl_seconds=ttl_seconds)
+    settings = Settings(
+        db_path=db_path,
+        cache_ttl_seconds=ttl_seconds,
+        gemini_api_key=gemini_api_key,
+    )
+    db = Database(db_path, history_limit=settings.history_limit)
+    db.init_db()
     service = FrankfurterService(
         base_url="https://api.frankfurter.dev/v1",
         cache=MemoryCache(default_ttl_seconds=ttl_seconds),
         transport=make_mock_transport(call_counts, fail_mode=fail_mode),
     )
-    app = create_app(settings=settings, frankfurter_service=service)
+    ai_service = GeminiFXService(
+        api_key=gemini_api_key,
+        model="gemini-3.5-flash-lite",
+        frankfurter=service,
+        db=db,
+        cache=service.cache,
+        generate_fn=generate_fn,
+    )
+    app = create_app(settings=settings, frankfurter_service=service, ai_service=ai_service)
     return TestClient(app), call_counts, service
 
 
@@ -241,5 +265,123 @@ def test_openapi_docs_include_all_json_endpoints(tmp_path: Path) -> None:
         "/api/favourites",
         "/api/favourites/{pair_id}",
         "/api/history",
+        "/api/ai/insights",
+        "/api/ai/ask",
     }
     assert expected_paths.issubset(set(paths.keys()))
+
+
+def test_ai_rate_insight_and_10min_cache(tmp_path: Path) -> None:
+    ai_calls = {"count": 0}
+
+    async def fake_generate(_system: str, _prompt: str, _schema) -> str:
+        ai_calls["count"] += 1
+        return json.dumps(
+            {
+                "headline": "INR/USD is at the top of its 30-day range",
+                "timing_signal": "FAVORABLE",
+                "volatility_label": "LOW",
+                "summary": "The latest rate of 0.010756 sits at the 100th percentile of the 30-day window.",
+                "key_drivers": [
+                    "Latest rate sits above the 30-day average.",
+                    "Daily volatility remains low across the window.",
+                ],
+                "action_tip": "Converting 1,000 INR now locks in the strongest 30-day level.",
+            }
+        )
+
+    client, _, _ = build_test_client(tmp_path, generate_fn=fake_generate)
+
+    res1 = client.get("/api/ai/insights", params={"from": "INR", "to": "USD", "amount": 1000, "days": 30})
+    assert res1.status_code == 200
+    data1 = res1.json()["data"]
+    assert data1["timing_signal"] == "FAVORABLE"
+    assert data1["volatility_label"] == "LOW"
+    assert data1["metrics"]["percentile_in_range"] == 100.0
+    assert data1["metrics"]["recent_momentum"] == "UP"
+    assert data1["cached"] is False
+    assert ai_calls["count"] == 1
+
+    # Second identical call within 10 minutes must come from memory cache
+    res2 = client.get("/api/ai/insights", params={"from": "INR", "to": "USD", "amount": 1000, "days": 30})
+    assert res2.status_code == 200
+    assert res2.json()["data"]["cached"] is True
+    assert ai_calls["count"] == 1
+
+
+def test_ai_ask_copilot_grounded_in_live_rates_and_sqlite(tmp_path: Path) -> None:
+    ai_calls = {"count": 0}
+
+    async def fake_generate(_system: str, prompt: str, schema) -> str:
+        ai_calls["count"] += 1
+        if schema.__name__ == "_IntentAIOutput":
+            return json.dumps(
+                {
+                    "intent": "convert",
+                    "from_currency": "INR",
+                    "to_currencies": ["EUR", "GBP"],
+                    "amount": 25000,
+                    "days": 30,
+                }
+            )
+        assert "247.8" in prompt
+        assert "211.275" in prompt
+        return json.dumps(
+            {
+                "answer": "25,000 INR equals 247.80 EUR (at 0.009912) and 211.275 GBP (at 0.008451) today."
+            }
+        )
+
+    client, _, _ = build_test_client(tmp_path, generate_fn=fake_generate)
+    client.post("/api/favourites", json={"from": "INR", "to": "USD"})
+
+    res1 = client.post(
+        "/api/ai/ask",
+        json={"question": "Convert 25000 INR to EUR and GBP"},
+    )
+    assert res1.status_code == 200
+    data1 = res1.json()["data"]
+    assert data1["intent"] == "convert"
+    assert len(data1["conversions"]) == 2
+    assert "SQLite Favourite Pairs" in data1["grounded_sources"]
+    assert data1["cached"] is False
+    assert ai_calls["count"] == 2
+
+    # Same question again served from 10-min cache
+    res2 = client.post(
+        "/api/ai/ask",
+        json={"question": "Convert 25000 INR to EUR and GBP"},
+    )
+    assert res2.status_code == 200
+    assert res2.json()["data"]["cached"] is True
+    assert ai_calls["count"] == 2
+
+
+def test_ai_missing_key_returns_friendly_503(tmp_path: Path) -> None:
+    client, _, _ = build_test_client(tmp_path, gemini_api_key="")
+
+    health = client.get("/api/health").json()["data"]
+    assert health["ai"]["configured"] is False
+
+    res_insight = client.get("/api/ai/insights", params={"from": "INR", "to": "USD", "amount": 1000})
+    assert res_insight.status_code == 503
+    assert res_insight.json()["success"] is False
+    assert res_insight.json()["error"]["code"] == "AI_NOT_CONFIGURED"
+
+    res_ask = client.post("/api/ai/ask", json={"question": "How much is 100 INR in USD?"})
+    assert res_ask.status_code == 503
+    assert res_ask.json()["error"]["code"] == "AI_NOT_CONFIGURED"
+
+
+def test_ai_candidate_models_fallback_order(tmp_path: Path) -> None:
+    _, _, service = build_test_client(tmp_path)
+    advisor = GeminiFXService(
+        api_key="dummy-key",
+        model="gemini-2.5-flash",
+        frankfurter=service,
+        db=Database(tmp_path / "fallback.db"),
+    )
+    candidates = advisor._candidate_models()
+    assert candidates[0] == "gemini-2.5-flash"
+    assert "gemini-3.5-flash-lite" in candidates
+    assert "gemini-3.5-flash" in candidates

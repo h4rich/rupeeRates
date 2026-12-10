@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 from pydantic import BaseModel, ConfigDict, Field
 
 T = TypeVar("T")
@@ -32,11 +32,17 @@ class CacheStats(BaseModel):
     ttl_seconds: int
 
 
+class AIStatusInfo(BaseModel):
+    configured: bool
+    model: str = Field(..., examples=["gemini-3.5-flash-lite"])
+
+
 class HealthData(BaseModel):
     status: str = Field(..., examples=["ok"])
     service: str = Field(..., examples=["rupeerates-api"])
     database: str = Field(..., examples=["connected"])
     cache: CacheStats
+    ai: AIStatusInfo
     timestamp: str
 
 
@@ -160,3 +166,63 @@ class ConversionHistoryListData(BaseModel):
 
 class ClearHistoryData(BaseModel):
     deleted_count: int
+
+
+class RateMetrics(BaseModel):
+    percentile_in_range: float | None = Field(default=None, examples=[68.4])
+    vs_average_percent: float | None = Field(default=None, examples=[0.35])
+    daily_volatility_percent: float | None = Field(default=None, examples=[0.28])
+    recent_momentum: Literal["UP", "DOWN", "FLAT"] = "FLAT"
+
+
+class RateInsightData(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_currency: str = Field(..., alias="from", examples=["INR"])
+    to_currency: str = Field(..., alias="to", examples=["USD"])
+    amount: float = Field(..., examples=[1000.0])
+    days: int = Field(..., examples=[30])
+    latest_rate: float = Field(..., examples=[0.010756])
+    converted_amount: float = Field(..., examples=[10.756])
+    metrics: RateMetrics
+    headline: str
+    timing_signal: Literal["FAVORABLE", "NEUTRAL", "WAIT_OR_SPLIT"]
+    volatility_label: Literal["LOW", "MODERATE", "HIGH"]
+    summary: str
+    key_drivers: list[str]
+    action_tip: str
+    disclaimer: str
+    model: str = Field(..., examples=["gemini-3.5-flash-lite"])
+    cached: bool = False
+    cache_expires_at: str | None = None
+
+
+class AIAskRequest(BaseModel):
+    question: str = Field(
+        ...,
+        min_length=2,
+        max_length=500,
+        examples=["Convert 25000 INR to EUR and USD and compare against the 30-day average"],
+    )
+
+
+class AIConversionSnippet(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_currency: str = Field(..., alias="from", examples=["INR"])
+    to_currency: str = Field(..., alias="to", examples=["EUR"])
+    amount: float = Field(..., examples=[25000.0])
+    rate: float = Field(..., examples=[0.009912])
+    converted_amount: float = Field(..., examples=[247.8])
+    date: str = Field(..., examples=["2026-12-03"])
+
+
+class AIAskData(BaseModel):
+    question: str
+    intent: str = Field(..., examples=["convert"])
+    answer: str
+    conversions: list[AIConversionSnippet] = Field(default_factory=list)
+    grounded_sources: list[str] = Field(default_factory=list)
+    model: str = Field(..., examples=["gemini-3.5-flash-lite"])
+    cached: bool = False
+    cache_expires_at: str | None = None

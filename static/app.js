@@ -110,6 +110,9 @@ async function refreshHealth() {
     const dot = document.getElementById('db-dot');
     const dbText = document.getElementById('db-status-text');
     const cacheText = document.getElementById('cache-hits-text');
+    const aiDot = document.getElementById('ai-dot');
+    const aiText = document.getElementById('ai-status-text');
+    const aiModelBadge = document.getElementById('ai-model-badge');
 
     if (health.database === 'connected') {
       dot.classList.add('dot-ok');
@@ -119,8 +122,28 @@ async function refreshHealth() {
       dbText.textContent = 'SQLite Unavailable';
     }
     cacheText.textContent = `10m Cache Hits: ${health.cache?.hits ?? 0}`;
+
+    if (health.ai?.configured) {
+      aiDot.classList.add('dot-ok');
+      aiText.textContent = 'Gemini AI Ready';
+    } else {
+      aiDot.classList.remove('dot-ok');
+      aiText.textContent = 'AI: Set GEMINI_API_KEY';
+    }
+    if (health.ai?.model) {
+      aiModelBadge.textContent = health.ai.model;
+    }
   } catch {
     // Non-blocking
+  }
+}
+
+function updateInsightButtonLabel() {
+  const from = document.getElementById('from-select').value || state.selectedPair.from;
+  const to = document.getElementById('to-select').value || state.selectedPair.to;
+  const btn = document.getElementById('ai-insight-btn');
+  if (btn && !btn.disabled) {
+    btn.textContent = `Analyze ${from} → ${to}`;
   }
 }
 
@@ -182,6 +205,7 @@ async function runConversion({ save = true } = {}) {
 async function loadChart(from, to) {
   state.selectedPair = { from, to };
   document.getElementById('chart-pair-title').textContent = `${from} → ${to}`;
+  updateInsightButtonLabel();
 
   const stateEl = document.getElementById('chart-state');
   const errEl = document.getElementById('chart-error');
@@ -545,8 +569,14 @@ async function bootstrap() {
     runConversion({ save: true });
   });
 
-  fromSelect.addEventListener('change', updateSaveFavButtonState);
-  toSelect.addEventListener('change', updateSaveFavButtonState);
+  fromSelect.addEventListener('change', () => {
+    updateSaveFavButtonState();
+    updateInsightButtonLabel();
+  });
+  toSelect.addEventListener('change', () => {
+    updateSaveFavButtonState();
+    updateInsightButtonLabel();
+  });
 
   document.getElementById('swap-btn').addEventListener('click', () => {
     const currentFrom = fromSelect.value;
@@ -554,6 +584,7 @@ async function bootstrap() {
     fromSelect.value = currentTo;
     toSelect.value = currentFrom;
     updateSaveFavButtonState();
+    updateInsightButtonLabel();
     loadChart(currentTo, currentFrom);
     renderFavourites();
   });
@@ -583,12 +614,148 @@ async function bootstrap() {
     renderHistory();
   });
 
+  document.getElementById('ai-insight-btn').addEventListener('click', runRateInsight);
+
+  document.getElementById('ai-ask-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    runAskCopilot();
+  });
+
+  for (const chip of document.querySelectorAll('.ai-chip')) {
+    chip.addEventListener('click', () => {
+      document.getElementById('ai-ask-input').value = chip.dataset.prompt || '';
+      runAskCopilot();
+    });
+  }
+
+  updateInsightButtonLabel();
+
   await Promise.all([
     runConversion({ save: false }),
     loadFavourites(),
     loadHistory(),
     refreshHealth(),
   ]);
+}
+
+async function runRateInsight() {
+  const from = document.getElementById('from-select').value;
+  const to = document.getElementById('to-select').value;
+  const amount = document.getElementById('amount-input').value || '1000';
+  const btn = document.getElementById('ai-insight-btn');
+  const errEl = document.getElementById('ai-insight-error');
+  const emptyEl = document.getElementById('ai-insight-empty');
+  const resultEl = document.getElementById('ai-insight-result');
+
+  showAlert(errEl, '');
+  btn.disabled = true;
+  btn.textContent = 'Analyzing...';
+
+  try {
+    const params = new URLSearchParams({ from, to, amount, days: '30' });
+    const data = await apiRequest(`/api/ai/insights?${params.toString()}`);
+
+    emptyEl.classList.add('hidden');
+    resultEl.classList.remove('hidden');
+
+    const signalEl = document.getElementById('ai-timing-badge');
+    signalEl.textContent = data.timing_signal.replaceAll('_', ' ');
+    signalEl.className = `signal-pill signal-${data.timing_signal.toLowerCase()}`;
+
+    const volEl = document.getElementById('ai-volatility-badge');
+    volEl.textContent = `${data.volatility_label} VOLATILITY`;
+
+    const cacheEl = document.getElementById('ai-insight-cache');
+    cacheEl.classList.toggle('hidden', !data.cached);
+
+    document.getElementById('ai-insight-headline').textContent = data.headline;
+    document.getElementById('ai-insight-summary').textContent = data.summary;
+
+    const m = data.metrics || {};
+    document.getElementById('ai-metric-percentile').textContent =
+      m.percentile_in_range !== null && m.percentile_in_range !== undefined
+        ? `${m.percentile_in_range}%`
+        : '—';
+    const vsAvg = m.vs_average_percent;
+    document.getElementById('ai-metric-vs-avg').textContent =
+      vsAvg !== null && vsAvg !== undefined ? `${vsAvg >= 0 ? '+' : ''}${vsAvg}%` : '—';
+    document.getElementById('ai-metric-vol').textContent =
+      m.daily_volatility_percent !== null && m.daily_volatility_percent !== undefined
+        ? `${m.daily_volatility_percent}%`
+        : '—';
+    document.getElementById('ai-metric-momentum').textContent = m.recent_momentum || 'FLAT';
+
+    const driversList = document.getElementById('ai-insight-drivers');
+    driversList.innerHTML = '';
+    for (const driver of data.key_drivers || []) {
+      const li = document.createElement('li');
+      li.textContent = driver;
+      driversList.appendChild(li);
+    }
+
+    document.getElementById('ai-insight-tip').textContent = data.action_tip;
+    document.getElementById('ai-insight-disclaimer').textContent = data.disclaimer;
+    refreshHealth();
+  } catch (err) {
+    showAlert(errEl, err.message);
+  } finally {
+    btn.disabled = false;
+    updateInsightButtonLabel();
+  }
+}
+
+async function runAskCopilot() {
+  const inputEl = document.getElementById('ai-ask-input');
+  const btn = document.getElementById('ai-ask-btn');
+  const errEl = document.getElementById('ai-ask-error');
+  const resultEl = document.getElementById('ai-ask-result');
+  const question = inputEl.value.trim();
+
+  if (!question) {
+    showAlert(errEl, 'Please type a question or click one of the prompt chips above.');
+    return;
+  }
+
+  showAlert(errEl, '');
+  btn.disabled = true;
+  btn.textContent = 'Thinking...';
+
+  try {
+    const data = await apiRequest('/api/ai/ask', {
+      method: 'POST',
+      body: JSON.stringify({ question }),
+    });
+
+    resultEl.classList.remove('hidden');
+    document.getElementById('ai-ask-intent').textContent = (data.intent || 'answer').toUpperCase();
+    document.getElementById('ai-ask-cache').classList.toggle('hidden', !data.cached);
+    document.getElementById('ai-ask-answer').textContent = data.answer;
+
+    const convGrid = document.getElementById('ai-ask-conversions');
+    convGrid.innerHTML = '';
+    if (data.conversions && data.conversions.length) {
+      convGrid.classList.remove('hidden');
+      for (const c of data.conversions) {
+        const chip = document.createElement('div');
+        chip.className = 'ai-conv-chip mono';
+        chip.textContent = `${formatAmount(c.amount, 2)} ${c.from} = ${formatAmount(c.converted_amount, 4)} ${c.to} (${formatRate(c.rate)})`;
+        convGrid.appendChild(chip);
+      }
+    } else {
+      convGrid.classList.add('hidden');
+    }
+
+    const sourcesEl = document.getElementById('ai-ask-sources');
+    sourcesEl.textContent = data.grounded_sources?.length
+      ? `Grounded in: ${data.grounded_sources.join(' • ')}`
+      : '';
+    refreshHealth();
+  } catch (err) {
+    showAlert(errEl, err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Ask Gemini';
+  }
 }
 
 document.addEventListener('DOMContentLoaded', bootstrap);
