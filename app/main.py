@@ -18,6 +18,10 @@ from app.services.gemini_advisor import GeminiFXService
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
 
+
+
+
+
 def create_app(
     settings: Settings = default_settings,
     frankfurter_service: FrankfurterService | None = None,
