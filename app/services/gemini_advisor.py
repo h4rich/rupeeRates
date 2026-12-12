@@ -38,6 +38,44 @@ class _AskSynthesisAIOutput(BaseModel):
     answer: str
 
 
+class _BasketLineItemAIOutput(BaseModel):
+    label: str
+    amount: float
+    currency: str
+
+
+class _BasketParseAIOutput(BaseModel):
+    target_currency: str = "INR"
+    items: list[_BasketLineItemAIOutput] = Field(default_factory=list)
+
+
+def compute_real_money_impact(
+    amount: float, latest_converted: float, stats: dict[str, Any]
+) -> dict[str, float | None]:
+    """Calculate exact target-currency difference vs period low, average, and high."""
+    if stats.get("min") is None or stats.get("average") is None or stats.get("max") is None:
+        return {
+            "at_30d_low": None,
+            "at_30d_avg": None,
+            "at_30d_high": None,
+            "diff_vs_low": None,
+            "diff_vs_avg": None,
+            "diff_vs_high": None,
+        }
+
+    at_low = round(amount * float(stats["min"]), 4)
+    at_avg = round(amount * float(stats["average"]), 4)
+    at_high = round(amount * float(stats["max"]), 4)
+    return {
+        "at_30d_low": at_low,
+        "at_30d_avg": at_avg,
+        "at_30d_high": at_high,
+        "diff_vs_low": round(latest_converted - at_low, 4),
+        "diff_vs_avg": round(latest_converted - at_avg, 4),
+        "diff_vs_high": round(latest_converted - at_high, 4),
+    }
+
+
 def compute_fx_metrics(series: list[dict[str, Any]], stats: dict[str, Any]) -> dict[str, Any]:
     """Compute deterministic FX indicators from 30-day historical rates before prompting Gemini."""
     if not series or stats.get("latest") is None:
@@ -255,15 +293,16 @@ class GeminiFXService:
         history = await self.frankfurter.get_history(from_curr, to_curr, days)
         stats = history["stats"]
         metrics = compute_fx_metrics(history["series"], stats)
+        impact = compute_real_money_impact(amount, conversion["converted_amount"], stats)
 
         system_instruction = (
-            "You are RupeeRates FX Copilot, a concise quantitative currency analyst. "
-            "Analyze ONLY the verified ECB reference rate data provided in JSON. "
-            "Never invent exchange rates or dates. Keep language crisp, practical, and accurate. "
-            "For timing_signal: use FAVORABLE when the rate is strong relative to the 30-day average/range "
-            "(above 60th percentile or positive vs average), WAIT_OR_SPLIT when weak (below 30th percentile), "
-            "and NEUTRAL otherwise. For volatility_label: LOW if daily_volatility_percent < 0.25, "
-            "MODERATE if <= 0.60, HIGH if > 0.60."
+            "You are a concise currency analyst for everyday remitters and travelers. "
+            "Use ONLY the verified JSON numbers. Never invent exchange rates or dates. "
+            "Write short, direct, plain-English sentences referencing the exact converted difference vs the 30-day average/range. "
+            "Avoid vague buzzwords. "
+            "For timing_signal: use FAVORABLE when above the 60th percentile or positive vs average, "
+            "WAIT_OR_SPLIT when below the 30th percentile, and NEUTRAL otherwise. "
+            "For volatility_label: LOW if daily_volatility_percent < 0.25, MODERATE if <= 0.60, HIGH if > 0.60."
         )
 
         context = {
@@ -275,11 +314,12 @@ class GeminiFXService:
             "window_days": days,
             "stats": stats,
             "computed_metrics": metrics,
+            "real_money_impact": impact,
         }
 
         ai_result, model_used = await self._call_gemini(
             system_instruction=system_instruction,
-            prompt=f"Generate structured FX timing insights from this verified data:\n{json.dumps(context, indent=2)}",
+            prompt=f"Generate concise, practical FX timing notes from this verified data:\n{json.dumps(context, indent=2)}",
             response_schema=_InsightAIOutput,
         )
 
@@ -291,13 +331,14 @@ class GeminiFXService:
             "latest_rate": conversion["rate"],
             "converted_amount": conversion["converted_amount"],
             "metrics": metrics,
+            "impact": impact,
             "headline": ai_result.headline,
             "timing_signal": ai_result.timing_signal,
             "volatility_label": ai_result.volatility_label,
             "summary": ai_result.summary,
             "key_drivers": ai_result.key_drivers,
             "action_tip": ai_result.action_tip,
-            "disclaimer": "Educational FX analysis based on historical ECB reference rates, not financial advice.",
+            "disclaimer": "Based on ECB historical reference rates via Frankfurter; check your provider's transfer fee/spread.",
             "model": model_used,
         }
         expires_at_iso = self.cache.set(cache_key, payload)
@@ -436,6 +477,102 @@ class GeminiFXService:
             "answer": synthesis.answer,
             "conversions": conversions,
             "grounded_sources": grounded_sources,
+            "model": model_used,
+        }
+        expires_at_iso = self.cache.set(cache_key, payload)
+
+        return {
+            **payload,
+            "cached": False,
+            "cache_expires_at": expires_at_iso,
+        }
+
+    async def calculate_basket(
+        self, raw_text: str, raw_target_currency: str | None = None
+    ) -> dict[str, Any]:
+        text = (raw_text or "").strip()
+        if len(text) < 3:
+            raise AppError(
+                "Please enter expenses, an invoice, or trip items with amounts and currencies.",
+                status_code=400,
+                code="EMPTY_CALCULATOR_INPUT",
+            )
+
+        if not self.is_configured:
+            self._get_client()
+
+        target_override = (
+            await self.frankfurter.validate_currency(raw_target_currency, "target")
+            if raw_target_currency and raw_target_currency.strip()
+            else None
+        )
+
+        cache_key = f"ai_calc:{target_override or 'AUTO'}:{text.lower()}"
+        hit = self.cache.get(cache_key)
+        if hit is not None:
+            return {
+                **hit.value,
+                "cached": True,
+                "cache_expires_at": hit.expires_at_iso,
+            }
+
+        currencies_data = await self.frankfurter.get_currencies()
+        supported_codes = [c["code"] for c in currencies_data["currencies"]]
+
+        parse_prompt = (
+            f"Input text: {text}\n"
+            f"Supported 3-letter ISO currency codes: {', '.join(supported_codes)}\n"
+            "Extract every expense/amount line item with:\n"
+            "- label: short 1-4 word description (e.g. 'Hotel', 'Design invoice', 'Item 1')\n"
+            "- amount: numeric amount\n"
+            "- currency: 3-letter ISO code (map symbols like $=USD, €=EUR, £=GBP, ¥=JPY, ₹=INR)\n"
+            "Also extract target_currency (3-letter ISO code requested for the total, defaulting to INR if unspecified)."
+        )
+        parsed, model_used = await self._call_gemini(
+            system_instruction="Parse unstructured multi-currency expenses or invoices into clean JSON line items.",
+            prompt=parse_prompt,
+            response_schema=_BasketParseAIOutput,
+        )
+
+        if not parsed.items:
+            raise AppError(
+                "Could not find any currency amounts in that text. Try e.g. '2400 USD design + 650 EUR hosting'.",
+                status_code=400,
+                code="NO_ITEMS_EXTRACTED",
+            )
+
+        target_currency = target_override or await self.frankfurter.validate_currency(
+            parsed.target_currency or "INR", "target"
+        )
+
+        converted_items: list[dict[str, Any]] = []
+        for item in parsed.items[:15]:
+            conv = await self.frankfurter.convert(item.currency, target_currency, item.amount)
+            converted_items.append(
+                {
+                    "label": item.label.strip() or f"{conv['from']} Item",
+                    "amount": conv["amount"],
+                    "from": conv["from"],
+                    "to": conv["to"],
+                    "rate": conv["rate"],
+                    "converted_amount": conv["converted_amount"],
+                    "date": conv["date"],
+                }
+            )
+
+        total_converted = round(sum(i["converted_amount"] for i in converted_items), 4)
+        distinct_sources = sorted({i["from"] for i in converted_items})
+        summary = (
+            f"Converted {len(converted_items)} item(s) across {', '.join(distinct_sources)} "
+            f"into {total_converted:,.2f} {target_currency} at live ECB reference rates."
+        )
+
+        payload = {
+            "text": text,
+            "target_currency": target_currency,
+            "items": converted_items,
+            "total_converted": total_converted,
+            "summary": summary,
             "model": model_used,
         }
         expires_at_iso = self.cache.set(cache_key, payload)

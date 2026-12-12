@@ -175,6 +175,15 @@ class RateMetrics(BaseModel):
     recent_momentum: Literal["UP", "DOWN", "FLAT"] = "FLAT"
 
 
+class RealMoneyImpact(BaseModel):
+    at_30d_low: float | None = None
+    at_30d_avg: float | None = None
+    at_30d_high: float | None = None
+    diff_vs_low: float | None = None
+    diff_vs_avg: float | None = None
+    diff_vs_high: float | None = None
+
+
 class RateInsightData(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -185,6 +194,7 @@ class RateInsightData(BaseModel):
     latest_rate: float = Field(..., examples=[0.010756])
     converted_amount: float = Field(..., examples=[10.756])
     metrics: RateMetrics
+    impact: RealMoneyImpact = Field(default_factory=RealMoneyImpact)
     headline: str
     timing_signal: Literal["FAVORABLE", "NEUTRAL", "WAIT_OR_SPLIT"]
     volatility_label: Literal["LOW", "MODERATE", "HIGH"]
@@ -192,6 +202,43 @@ class RateInsightData(BaseModel):
     key_drivers: list[str]
     action_tip: str
     disclaimer: str
+    model: str = Field(..., examples=["gemini-3.5-flash-lite"])
+    cached: bool = False
+    cache_expires_at: str | None = None
+
+
+class AICalculateRequest(BaseModel):
+    text: str = Field(
+        ...,
+        min_length=3,
+        max_length=1000,
+        examples=["2400 USD design + 650 EUR hosting + 300 GBP domain"],
+    )
+    target_currency: str | None = Field(
+        default=None,
+        description="Optional 3-letter target currency code (e.g. INR). Auto-detected from text if omitted.",
+        examples=["INR"],
+    )
+
+
+class AICalculatedItem(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    label: str = Field(..., examples=["Design"])
+    amount: float = Field(..., examples=[2400.0])
+    from_currency: str = Field(..., alias="from", examples=["USD"])
+    to_currency: str = Field(..., alias="to", examples=["INR"])
+    rate: float = Field(..., examples=[92.9714])
+    converted_amount: float = Field(..., examples=[223131.36])
+    date: str = Field(..., examples=["2026-12-03"])
+
+
+class AICalculateData(BaseModel):
+    text: str
+    target_currency: str = Field(..., examples=["INR"])
+    items: list[AICalculatedItem]
+    total_converted: float = Field(..., examples=[320450.12])
+    summary: str
     model: str = Field(..., examples=["gemini-3.5-flash-lite"])
     cached: bool = False
     cache_expires_at: str | None = None

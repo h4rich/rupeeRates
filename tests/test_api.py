@@ -267,6 +267,7 @@ def test_openapi_docs_include_all_json_endpoints(tmp_path: Path) -> None:
         "/api/history",
         "/api/ai/insights",
         "/api/ai/ask",
+        "/api/ai/calculate",
     }
     assert expected_paths.issubset(set(paths.keys()))
 
@@ -299,6 +300,8 @@ def test_ai_rate_insight_and_10min_cache(tmp_path: Path) -> None:
     assert data1["volatility_label"] == "LOW"
     assert data1["metrics"]["percentile_in_range"] == 100.0
     assert data1["metrics"]["recent_momentum"] == "UP"
+    assert data1["impact"]["at_30d_low"] == 10.55
+    assert data1["impact"]["diff_vs_low"] == 0.206
     assert data1["cached"] is False
     assert ai_calls["count"] == 1
 
@@ -385,3 +388,41 @@ def test_ai_candidate_models_fallback_order(tmp_path: Path) -> None:
     assert candidates[0] == "gemini-2.5-flash"
     assert "gemini-3.5-flash-lite" in candidates
     assert "gemini-3.5-flash" in candidates
+
+
+def test_ai_multi_currency_calculator_and_cache(tmp_path: Path) -> None:
+    ai_calls = {"count": 0}
+
+    async def fake_generate(_system: str, _prompt: str, _schema) -> str:
+        ai_calls["count"] += 1
+        return json.dumps(
+            {
+                "target_currency": "USD",
+                "items": [
+                    {"label": "India Team", "amount": 1000, "currency": "INR"},
+                    {"label": "UK Contractor", "amount": 200, "currency": "GBP"},
+                ],
+            }
+        )
+
+    client, _, _ = build_test_client(tmp_path, generate_fn=fake_generate)
+
+    res1 = client.post(
+        "/api/ai/calculate",
+        json={"text": "1000 INR India Team + 200 GBP UK Contractor", "target_currency": "USD"},
+    )
+    assert res1.status_code == 200
+    data1 = res1.json()["data"]
+    assert data1["target_currency"] == "USD"
+    assert len(data1["items"]) == 2
+    assert data1["total_converted"] == round(10.756 + 250.0, 4)
+    assert data1["cached"] is False
+    assert ai_calls["count"] == 1
+
+    res2 = client.post(
+        "/api/ai/calculate",
+        json={"text": "1000 INR India Team + 200 GBP UK Contractor", "target_currency": "USD"},
+    )
+    assert res2.status_code == 200
+    assert res2.json()["data"]["cached"] is True
+    assert ai_calls["count"] == 1

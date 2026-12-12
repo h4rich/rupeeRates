@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RupeeRates — Currency Converter &amp; Rate Tracker</title>
+    <title>RupeeRates — Currency Converter &amp; Multi-Currency Calculator</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
@@ -21,28 +21,42 @@
           <div class="brand-icon" aria-hidden="true">₹</div>
           <div>
             <h1>RupeeRates</h1>
-            <p class="brand-subtitle">Currency Converter &amp; 30-Day Rate Tracker</p>
+            <p class="brand-subtitle">Live FX Converter, Rate Tracker &amp; Multi-Currency Calculator</p>
           </div>
         </div>
 
         <div class="header-actions">
           <div class="status-pill" id="db-pill" title="SQLite persistence status">
             <span class="dot" id="db-dot"></span>
-            <span id="db-status-text">SQLite Checking...</span>
+            <span id="db-status-text">SQLite</span>
           </div>
 
           <div class="status-pill" title="10-minute in-memory rate cache hits">
             <span id="cache-hits-text">10m Cache Hits: 0</span>
           </div>
 
-          <div class="status-pill" title="Google Gemini AI Copilot status">
-            <span class="dot" id="ai-dot"></span>
-            <span id="ai-status-text">Gemini AI Checking...</span>
-          </div>
+          <button
+            type="button"
+            id="theme-toggle-btn"
+            class="icon-pill-btn"
+            title="Switch Light / Dark theme"
+            aria-label="Toggle Light or Dark theme"
+          >
+            <span id="theme-icon" aria-hidden="true">🌙</span>
+          </button>
 
           <a href="/docs" target="_blank" rel="noreferrer" class="docs-link">
-            API Docs (/docs)
+            API Docs
           </a>
+        </div>
+      </div>
+
+      <div class="ticker-bar">
+        <div class="container ticker-inner">
+          <span class="ticker-label">LIVE RATES</span>
+          <div id="live-ticker-list" class="ticker-list">
+            <span class="ticker-loading">Loading rates...</span>
+          </div>
         </div>
       </div>
     </header>
@@ -50,28 +64,42 @@
     <main class="container main-content">
       <div id="global-alert" class="alert alert-error hidden" role="alert"></div>
 
+      <!-- Converter & Rate Trend -->
       <div class="top-grid">
-        <!-- Currency Converter -->
         <section class="card converter-card">
           <div class="card-header">
             <div>
               <h2>Currency Converter</h2>
-              <p class="card-subtitle">Live rates via Frankfurter API (10-min memory cache)</p>
+              <p class="card-subtitle">Live ECB rates via Frankfurter • 10-min cache</p>
             </div>
             <span id="result-cache-badge" class="badge hidden"></span>
           </div>
 
           <form id="converter-form" class="converter-form" novalidate>
             <div class="field">
-              <label for="amount-input">Amount</label>
-              <input
-                id="amount-input"
-                type="number"
-                step="any"
-                value="1000"
-                placeholder="e.g. 1000"
-                class="input mono-input"
-              />
+              <div class="field-label-row">
+                <label for="amount-input">Amount</label>
+                <span class="hint-text">Quick fill</span>
+              </div>
+              <div class="amount-input-wrap">
+                <input
+                  id="amount-input"
+                  type="number"
+                  step="any"
+                  value="1000"
+                  placeholder="Enter amount"
+                  class="input mono-input"
+                />
+                <span id="amount-code-pill" class="amount-code-pill mono">INR</span>
+              </div>
+
+              <div class="amount-chips" role="group" aria-label="Quick amounts">
+                <button type="button" class="amt-chip" data-amount="100">100</button>
+                <button type="button" class="amt-chip active" data-amount="1000">1,000</button>
+                <button type="button" class="amt-chip" data-amount="10000">10,000</button>
+                <button type="button" class="amt-chip" data-amount="50000">50,000</button>
+                <button type="button" class="amt-chip" data-amount="100000">1,00,000</button>
+              </div>
             </div>
 
             <div class="currency-row">
@@ -99,10 +127,10 @@
 
             <div class="converter-actions">
               <button type="submit" id="convert-btn" class="btn btn-primary">
-                Convert Now
+                Convert &amp; Save
               </button>
               <button type="button" id="save-fav-btn" class="btn btn-secondary">
-                Save Favourite
+                Save Pair
               </button>
             </div>
           </form>
@@ -110,38 +138,81 @@
           <div id="converter-error" class="alert alert-error hidden" role="alert"></div>
 
           <div id="conversion-result" class="conversion-result hidden">
-            <div class="result-main">
-              <span id="result-from" class="result-from"></span>
-              <strong id="result-to" class="result-to mono"></strong>
+            <div class="result-top-row">
+              <div class="result-main">
+                <span id="result-from" class="result-from"></span>
+                <strong id="result-to" class="result-to mono"></strong>
+              </div>
+              <button
+                type="button"
+                id="copy-result-btn"
+                class="copy-btn"
+                title="Copy converted amount"
+              >
+                Copy
+              </button>
             </div>
             <div id="result-meta" class="result-meta mono"></div>
+
+            <!-- Practical AI Timing Check anchored right to the conversion -->
+            <div class="result-timing-bar">
+              <button type="button" id="ai-insight-btn" class="link-action-btn">
+                Check if today's INR → USD rate is good
+              </button>
+            </div>
+
+            <div id="ai-insight-error" class="alert alert-error hidden" role="alert"></div>
+
+            <div id="ai-insight-result" class="timing-drawer hidden">
+              <div class="timing-drawer-head">
+                <span id="ai-timing-badge" class="signal-pill">NEUTRAL</span>
+                <span id="ai-insight-cache" class="badge badge-xs badge-cache hidden">Cached</span>
+                <span id="ai-volatility-badge" class="muted-small"></span>
+              </div>
+              <strong id="ai-insight-headline" class="timing-headline"></strong>
+              <p id="ai-insight-summary" class="timing-summary"></p>
+              <div id="ai-impact-strip" class="impact-strip mono hidden"></div>
+              <div class="timing-tip">
+                <strong>Tip:</strong> <span id="ai-insight-tip"></span>
+              </div>
+              <p id="ai-insight-disclaimer" class="ai-disclaimer"></p>
+            </div>
           </div>
         </section>
 
-        <!-- 30-Day Rate History Chart -->
+        <!-- Historical Rate Chart -->
         <section class="card chart-card">
           <div class="card-header">
             <div>
               <h2>
-                30-Day Rate Trend:
+                Rate History:
                 <span id="chart-pair-title" class="pair-highlight">INR → USD</span>
               </h2>
-              <p id="chart-date-range" class="card-subtitle">Loading 30-day history...</p>
+              <p id="chart-date-range" class="card-subtitle">Loading rate history...</p>
             </div>
-            <span id="chart-delta-pill" class="delta-pill hidden"></span>
+
+            <div class="chart-header-right">
+              <div class="timeframe-tabs" role="group" aria-label="Chart timeframe">
+                <button type="button" class="tf-btn" data-days="7">7D</button>
+                <button type="button" class="tf-btn" data-days="14">14D</button>
+                <button type="button" class="tf-btn active" data-days="30">30D</button>
+                <button type="button" class="tf-btn" data-days="90">90D</button>
+              </div>
+              <span id="chart-delta-pill" class="delta-pill hidden"></span>
+            </div>
           </div>
 
           <div id="chart-stats" class="stats-row hidden">
             <div class="stat-box">
-              <span class="stat-label">30D Low</span>
+              <span class="stat-label" id="stat-low-label">30D Low</span>
               <strong id="stat-min" class="mono">—</strong>
             </div>
             <div class="stat-box">
-              <span class="stat-label">30D High</span>
+              <span class="stat-label" id="stat-high-label">30D High</span>
               <strong id="stat-max" class="mono">—</strong>
             </div>
             <div class="stat-box">
-              <span class="stat-label">30D Avg</span>
+              <span class="stat-label" id="stat-avg-label">30D Avg</span>
               <strong id="stat-avg" class="mono">—</strong>
             </div>
             <div class="stat-box">
@@ -150,139 +221,167 @@
             </div>
           </div>
 
+          <div id="range-gauge-wrap" class="range-gauge-wrap hidden">
+            <div class="range-gauge-labels">
+              <span>Period Low</span>
+              <span id="range-gauge-pct" class="mono">Position: —</span>
+              <span>Period High</span>
+            </div>
+            <div class="range-track">
+              <div id="range-fill" class="range-fill"></div>
+              <div id="range-marker" class="range-marker" title="Current rate position"></div>
+            </div>
+          </div>
+
           <div class="chart-container">
-            <div id="chart-state" class="chart-state">Loading 30-day exchange rate history...</div>
+            <div id="chart-state" class="chart-state">Loading exchange rate history...</div>
             <div id="chart-error" class="alert alert-error hidden" role="alert"></div>
             <canvas id="rate-history-chart"></canvas>
           </div>
         </section>
       </div>
 
-      <!-- AI FX Copilot & Rate Timing Advisor (Gemini) -->
-      <section class="card ai-section">
+      <!-- Practical AI Workspace: Multi-Currency Expense Calculator + Rate Q&A -->
+      <section class="card ai-workspace">
         <div class="card-header">
           <div>
-            <h2>✦ Gemini AI FX Copilot &amp; Timing Advisor</h2>
+            <h2>Smart Multi-Currency Calculator &amp; Assistant</h2>
             <p class="card-subtitle">
-              Grounded in live Frankfurter 30-day trends, volatility metrics &amp; your SQLite favourites
+              Sum mixed-currency invoices, trip budgets, or shopping carts into one currency at live rates
             </p>
           </div>
-          <span id="ai-model-badge" class="badge badge-ai">Gemini 3.5 Flash Lite</span>
-        </div>
-
-        <div class="ai-grid">
-          <!-- Left: Rate Timing Advisor -->
-          <div class="ai-panel">
-            <div class="ai-panel-header">
-              <div>
-                <h3>Rate Timing &amp; Volatility Insight</h3>
-                <p class="ai-panel-sub">Analyzes 30-day percentile, average &amp; volatility for your active pair</p>
-              </div>
-              <button type="button" id="ai-insight-btn" class="btn btn-primary btn-sm">
-                Analyze INR → USD
+          <div class="ai-header-right">
+            <div class="mode-tabs" role="tablist">
+              <button type="button" id="tab-calc-btn" class="mode-tab active" role="tab" aria-selected="true">
+                Expense Calculator
+              </button>
+              <button type="button" id="tab-ask-btn" class="mode-tab" role="tab" aria-selected="false">
+                Ask About Rates
               </button>
             </div>
+          </div>
+        </div>
 
-            <div id="ai-insight-error" class="alert alert-error hidden" role="alert"></div>
-
-            <div id="ai-insight-empty" class="ai-placeholder">
-              Click <strong>Analyze</strong> to get a Gemini-powered conversion timing signal, volatility check, and strategy tip grounded in the 30-day chart.
+        <!-- Tab 1: Multi-Currency Expense & Invoice Calculator -->
+        <div id="panel-calc" class="tool-panel">
+          <form id="ai-calc-form" class="calc-form">
+            <div class="calc-input-group">
+              <input
+                id="ai-calc-input"
+                type="text"
+                class="input"
+                maxlength="1000"
+                placeholder="e.g. 2400 USD design + 650 EUR hosting + 300 GBP domain"
+              />
             </div>
 
-            <div id="ai-insight-result" class="ai-insight-card hidden">
-              <div class="ai-signal-row">
-                <span id="ai-timing-badge" class="signal-pill">NEUTRAL</span>
-                <span id="ai-volatility-badge" class="badge badge-xs badge-live">LOW VOLATILITY</span>
-                <span id="ai-insight-cache" class="badge badge-xs badge-cache hidden">Cached</span>
+            <div class="calc-controls">
+              <div class="calc-target-wrap">
+                <label for="ai-calc-target">Total in</label>
+                <select id="ai-calc-target" class="select select-compact"></select>
               </div>
-
-              <h4 id="ai-insight-headline" class="ai-headline"></h4>
-              <p id="ai-insight-summary" class="ai-summary"></p>
-
-              <div class="ai-metrics-row">
-                <div class="ai-metric">
-                  <span>30D Position</span>
-                  <strong id="ai-metric-percentile" class="mono">—</strong>
-                </div>
-                <div class="ai-metric">
-                  <span>Vs 30D Avg</span>
-                  <strong id="ai-metric-vs-avg" class="mono">—</strong>
-                </div>
-                <div class="ai-metric">
-                  <span>Daily Vol</span>
-                  <strong id="ai-metric-vol" class="mono">—</strong>
-                </div>
-                <div class="ai-metric">
-                  <span>Momentum</span>
-                  <strong id="ai-metric-momentum" class="mono">—</strong>
-                </div>
-              </div>
-
-              <ul id="ai-insight-drivers" class="ai-drivers"></ul>
-
-              <div class="ai-tip-box">
-                <strong>Strategy Tip:</strong> <span id="ai-insight-tip"></span>
-              </div>
-              <p id="ai-insight-disclaimer" class="ai-disclaimer"></p>
+              <button type="submit" id="ai-calc-btn" class="btn btn-primary btn-sm">
+                Calculate Total
+              </button>
             </div>
+          </form>
+
+          <div class="prompt-chips">
+            <span class="chips-label">Try:</span>
+            <button type="button" class="preset-chip calc-chip" data-target="INR" data-text="2400 USD design + 650 EUR hosting + 300 GBP domain">
+              Freelance Invoice ($ + € + £ → INR)
+            </button>
+            <button type="button" class="preset-chip calc-chip" data-target="INR" data-text="Tokyo trip: 120000 JPY hotel, 35000 JPY food, 28000 JPY rail pass, 80 USD eSIM">
+              Tokyo Trip Budget (JPY + USD → INR)
+            </button>
+            <button type="button" class="preset-chip calc-chip" data-target="USD" data-text="50000 INR laptop, 120 EUR monitor, 85 GBP keyboard">
+              Mixed Cart (INR + EUR + GBP → USD)
+            </button>
           </div>
 
-          <!-- Right: Natural-Language FX Copilot -->
-          <div class="ai-panel">
-            <div class="ai-panel-header">
-              <div>
-                <h3>Ask FX Copilot</h3>
-                <p class="ai-panel-sub">Ask in plain English — converts &amp; compares using verified live data</p>
-              </div>
+          <div id="ai-calc-error" class="alert alert-error hidden" role="alert"></div>
+
+          <div id="ai-calc-result" class="calc-result hidden">
+            <div class="table-wrap">
+              <table class="calc-table">
+                <thead>
+                  <tr>
+                    <th>Item</th>
+                    <th>Original</th>
+                    <th>Live Rate</th>
+                    <th>Converted</th>
+                  </tr>
+                </thead>
+                <tbody id="ai-calc-tbody"></tbody>
+              </table>
             </div>
 
-            <form id="ai-ask-form" class="ai-ask-form">
+            <div class="calc-total-bar">
+              <div>
+                <span class="calc-total-label">Grand Total</span>
+                <p id="ai-calc-summary" class="calc-summary-sub"></p>
+              </div>
+              <div class="calc-total-right">
+                <strong id="ai-calc-total" class="calc-total-amount mono"></strong>
+                <button type="button" id="ai-calc-copy-btn" class="btn btn-secondary btn-sm">
+                  Copy Total
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tab 2: Quick Natural-Language Q&A -->
+        <div id="panel-ask" class="tool-panel hidden">
+          <form id="ai-ask-form" class="calc-form">
+            <div class="calc-input-group">
               <input
                 id="ai-ask-input"
                 type="text"
                 class="input"
                 maxlength="500"
-                placeholder="e.g. Convert 25000 INR to EUR &amp; GBP and compare with 30-day avg"
+                placeholder="Ask e.g. Compare my saved favourite pairs over the last 30 days"
               />
-              <button type="submit" id="ai-ask-btn" class="btn btn-primary btn-sm">
-                Ask Gemini
-              </button>
-            </form>
-
-            <div class="ai-prompt-chips">
-              <button type="button" class="preset-chip ai-chip" data-prompt="Convert 25000 INR to EUR and GBP and compare with 30-day average">
-                25k INR → EUR &amp; GBP
-              </button>
-              <button type="button" class="preset-chip ai-chip" data-prompt="Summarize my saved favourite pairs and which moved most in 30 days">
-                Compare my favourites
-              </button>
-              <button type="button" class="preset-chip ai-chip" data-prompt="How much is 1500 USD in INR and JPY today?">
-                1500 USD → INR &amp; JPY
-              </button>
             </div>
+            <button type="submit" id="ai-ask-btn" class="btn btn-primary btn-sm">
+              Ask
+            </button>
+          </form>
 
-            <div id="ai-ask-error" class="alert alert-error hidden" role="alert"></div>
+          <div class="prompt-chips">
+            <span class="chips-label">Try:</span>
+            <button type="button" class="preset-chip ai-chip" data-prompt="Summarize my saved favourite pairs and which moved most in 30 days">
+              Compare my watchlist
+            </button>
+            <button type="button" class="preset-chip ai-chip" data-prompt="How much is 1500 USD in INR, EUR, and GBP today?">
+              1,500 USD in INR, EUR &amp; GBP
+            </button>
+            <button type="button" class="preset-chip ai-chip" data-prompt="Summarize my recent conversions and current rates for those pairs">
+              Review recent conversions
+            </button>
+          </div>
 
-            <div id="ai-ask-result" class="ai-ask-result hidden">
-              <div class="ai-ask-meta">
-                <span id="ai-ask-intent" class="badge badge-xs badge-live">CONVERT</span>
-                <span id="ai-ask-cache" class="badge badge-xs badge-cache hidden">Cached</span>
-              </div>
-              <p id="ai-ask-answer" class="ai-answer-text"></p>
-              <div id="ai-ask-conversions" class="ai-conversions-grid hidden"></div>
-              <div id="ai-ask-sources" class="ai-sources"></div>
+          <div id="ai-ask-error" class="alert alert-error hidden" role="alert"></div>
+
+          <div id="ai-ask-result" class="ai-ask-result hidden">
+            <div class="ai-ask-meta">
+              <span id="ai-ask-intent" class="badge badge-xs badge-live">CONVERT</span>
+              <span id="ai-ask-cache" class="badge badge-xs badge-cache hidden">Cached</span>
             </div>
+            <p id="ai-ask-answer" class="ai-answer-text"></p>
+            <div id="ai-ask-conversions" class="ai-conversions-grid hidden"></div>
+            <div id="ai-ask-sources" class="ai-sources"></div>
           </div>
         </div>
       </section>
 
-      <!-- Favourite Pairs Dashboard -->
+      <!-- Favourite Pairs Watchlist -->
       <section class="card dashboard-section">
         <div class="dashboard-header">
           <div>
-            <h2>★ Favourite Pairs Dashboard</h2>
+            <h2>Saved Currency Pairs</h2>
             <p class="card-subtitle">
-              Saved in SQLite • Click any card to view its 30-day Chart.js trend
+              Saved in SQLite • Click any card to inspect its trend or convert
             </p>
           </div>
 
@@ -294,7 +393,7 @@
               <button type="submit" id="add-fav-btn" class="btn btn-primary btn-sm">+ Add Pair</button>
             </form>
             <button type="button" id="refresh-favs-btn" class="btn btn-ghost btn-sm">
-              ↻ Refresh
+              Refresh
             </button>
           </div>
         </div>
@@ -308,7 +407,7 @@
         <div class="card-header">
           <div>
             <h2>Recent Conversions (Last 20)</h2>
-            <p class="card-subtitle">Automatically saved to SQLite on every conversion</p>
+            <p class="card-subtitle">Saved automatically to SQLite • Click any row to load</p>
           </div>
           <button type="button" id="clear-history-btn" class="btn btn-ghost btn-sm hidden">
             Clear History
@@ -321,14 +420,16 @@
 
     <footer class="site-footer">
       <div class="container footer-inner">
-        <span>RupeeRates — Python, FastAPI, SQLite &amp; Chart.js</span>
+        <span>RupeeRates — Python, FastAPI, SQLite, Chart.js &amp; Gemini API</span>
         <span>
           Rates by
           <a href="https://frankfurter.dev/" target="_blank" rel="noreferrer">Frankfurter API</a>
-          • 10-minute in-memory cache •
+          • 10-minute cache •
           <a href="/docs" target="_blank" rel="noreferrer">/docs</a>
         </span>
       </div>
     </footer>
+
+    <div id="toast-container" class="toast-container" aria-live="polite"></div>
   </body>
 </html>

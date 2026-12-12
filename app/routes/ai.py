@@ -2,7 +2,15 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Query, Request
 
-from app.schemas import AIAskData, AIAskRequest, ApiResponse, ErrorResponse, RateInsightData
+from app.schemas import (
+    AIAskData,
+    AIAskRequest,
+    AICalculateData,
+    AICalculateRequest,
+    ApiResponse,
+    ErrorResponse,
+    RateInsightData,
+)
 
 router = APIRouter(tags=["AI FX Copilot (Gemini)"])
 
@@ -49,4 +57,23 @@ async def get_ai_insights(
 async def ask_ai_copilot(request: Request, body: AIAskRequest) -> dict:
     advisor = request.app.state.ai
     result = await advisor.ask_copilot(body.question)
+    return {"success": True, "data": result}
+
+
+@router.post(
+    "/api/ai/calculate",
+    response_model=ApiResponse[AICalculateData],
+    responses={
+        400: {"model": ErrorResponse, "description": "Could not extract valid items or currency codes"},
+        503: {"model": ErrorResponse, "description": "Gemini API not configured/unavailable or Frankfurter down"},
+    },
+    summary="AI Multi-Currency Expense & Invoice Calculator",
+    description=(
+        "Parses unstructured multi-currency expenses, invoices, or trip budgets using Gemini, "
+        "converts every item at live/cached Frankfurter rates, and computes the exact grand total in Python."
+    ),
+)
+async def calculate_multi_currency(request: Request, body: AICalculateRequest) -> dict:
+    advisor = request.app.state.ai
+    result = await advisor.calculate_basket(body.text, body.target_currency)
     return {"success": True, "data": result}

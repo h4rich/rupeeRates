@@ -3,7 +3,12 @@ const state = {
   favourites: [],
   history: [],
   selectedPair: { from: 'INR', to: 'USD' },
+  selectedDays: 30,
   chartInstance: null,
+  lastChartData: null,
+  lastConversion: null,
+  lastCalculation: null,
+  previewTimer: null,
 };
 
 const QUICK_PRESETS = [
@@ -11,6 +16,14 @@ const QUICK_PRESETS = [
   { from: 'INR', to: 'EUR' },
   { from: 'INR', to: 'GBP' },
   { from: 'USD', to: 'INR' },
+];
+
+const DEFAULT_TICKER_PAIRS = [
+  { from: 'INR', to: 'USD' },
+  { from: 'INR', to: 'EUR' },
+  { from: 'INR', to: 'GBP' },
+  { from: 'USD', to: 'INR' },
+  { from: 'EUR', to: 'USD' },
 ];
 
 async function apiRequest(path, options = {}) {
@@ -38,6 +51,37 @@ async function apiRequest(path, options = {}) {
   return payload.data;
 }
 
+function showToast(message) {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = 'toast';
+  toast.textContent = message;
+  container.appendChild(toast);
+  setTimeout(() => toast.remove(), 2500);
+}
+
+function getCssVar(name) {
+  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+}
+
+function applyTheme(theme) {
+  document.documentElement.setAttribute('data-theme', theme);
+  localStorage.setItem('rupeerates_theme', theme);
+  const icon = document.getElementById('theme-icon');
+  if (icon) {
+    icon.textContent = theme === 'dark' ? '☀️' : '🌙';
+  }
+  if (state.lastChartData) {
+    renderChartCanvas(state.lastChartData);
+  }
+}
+
+function initTheme() {
+  const saved = localStorage.getItem('rupeerates_theme');
+  applyTheme(saved === 'dark' ? 'dark' : 'light');
+}
+
 function formatAmount(value, maxDecimals = 4) {
   if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
   return new Intl.NumberFormat('en-IN', {
@@ -51,6 +95,12 @@ function formatRate(rate) {
   if (rate >= 100) return rate.toFixed(2);
   if (rate >= 1) return rate.toFixed(4);
   return rate.toFixed(6);
+}
+
+function formatSignedDelta(value, currency) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  const sign = value >= 0 ? '+' : '';
+  return `${sign}${formatAmount(value, 2)} ${currency}`;
 }
 
 function formatShortDate(isoDate) {
@@ -110,29 +160,15 @@ async function refreshHealth() {
     const dot = document.getElementById('db-dot');
     const dbText = document.getElementById('db-status-text');
     const cacheText = document.getElementById('cache-hits-text');
-    const aiDot = document.getElementById('ai-dot');
-    const aiText = document.getElementById('ai-status-text');
-    const aiModelBadge = document.getElementById('ai-model-badge');
 
     if (health.database === 'connected') {
       dot.classList.add('dot-ok');
-      dbText.textContent = 'SQLite Connected';
+      dbText.textContent = 'SQLite Ready';
     } else {
       dot.classList.remove('dot-ok');
-      dbText.textContent = 'SQLite Unavailable';
+      dbText.textContent = 'SQLite Off';
     }
     cacheText.textContent = `10m Cache Hits: ${health.cache?.hits ?? 0}`;
-
-    if (health.ai?.configured) {
-      aiDot.classList.add('dot-ok');
-      aiText.textContent = 'Gemini AI Ready';
-    } else {
-      aiDot.classList.remove('dot-ok');
-      aiText.textContent = 'AI: Set GEMINI_API_KEY';
-    }
-    if (health.ai?.model) {
-      aiModelBadge.textContent = health.ai.model;
-    }
   } catch {
     // Non-blocking
   }
@@ -143,7 +179,11 @@ function updateInsightButtonLabel() {
   const to = document.getElementById('to-select').value || state.selectedPair.to;
   const btn = document.getElementById('ai-insight-btn');
   if (btn && !btn.disabled) {
-    btn.textContent = `Analyze ${from} → ${to}`;
+    btn.textContent = `Check if today's ${from} → ${to} rate is good`;
+  }
+  const codePill = document.getElementById('amount-code-pill');
+  if (codePill) {
+    codePill.textContent = from;
   }
 }
 
@@ -153,10 +193,18 @@ function updateSaveFavButtonState() {
   const btn = document.getElementById('save-fav-btn');
   const exists = state.favourites.some((f) => f.from === from && f.to === to);
   btn.disabled = exists || from === to;
-  btn.textContent = exists ? 'Saved Pair' : 'Save Favourite';
+  btn.textContent = exists ? 'Saved' : 'Save Pair';
+}
+
+function syncAmountChipActive(amountVal) {
+  const num = Number(amountVal);
+  for (const chip of document.querySelectorAll('.amt-chip')) {
+    chip.classList.toggle('active', Number(chip.dataset.amount) === num);
+  }
 }
 
 function renderConversionResult(data) {
+  state.lastConversion = data;
   const box = document.getElementById('conversion-result');
   const badge = document.getElementById('result-cache-badge');
 
@@ -165,14 +213,17 @@ function renderConversionResult(data) {
 
   const inverse = data.rate ? 1 / data.rate : 0;
   document.getElementById('result-meta').textContent =
-    `1 ${data.from} = ${formatRate(data.rate)} ${data.to}  •  1 ${data.to} = ${formatRate(inverse)} ${data.from}  •  Rate date: ${data.date}`;
+    `1 ${data.from} = ${formatRate(data.rate)} ${data.to}  •  1 ${data.to} = ${formatRate(inverse)} ${data.from}  •  Date: ${data.date}`;
 
   badge.textContent = data.cached ? 'Cached (10m)' : 'Live Rate';
   badge.className = `badge ${data.cached ? 'badge-cache' : 'badge-live'}`;
   box.classList.remove('hidden');
+
+  document.getElementById('ai-insight-result').classList.add('hidden');
+  showAlert(document.getElementById('ai-insight-error'), '');
 }
 
-async function runConversion({ save = true } = {}) {
+async function runConversion({ save = true, refreshTrend = true } = {}) {
   const from = document.getElementById('from-select').value;
   const to = document.getElementById('to-select').value;
   const amount = document.getElementById('amount-input').value;
@@ -180,49 +231,156 @@ async function runConversion({ save = true } = {}) {
   const btn = document.getElementById('convert-btn');
 
   showAlert(errEl, '');
-  btn.disabled = true;
-  btn.textContent = 'Converting...';
+  if (save) {
+    btn.disabled = true;
+    btn.textContent = 'Saving...';
+  }
 
   try {
     const params = new URLSearchParams({ from, to, amount, save: String(save) });
     const data = await apiRequest(`/api/convert?${params.toString()}`);
     renderConversionResult(data);
+    const pairChanged =
+      state.selectedPair.from !== data.from || state.selectedPair.to !== data.to;
     state.selectedPair = { from: data.from, to: data.to };
-    await Promise.all([
-      loadChart(data.from, data.to),
-      save ? loadHistory() : Promise.resolve(),
-      refreshHealth(),
-    ]);
+
+    const tasks = [refreshHealth()];
+    if (refreshTrend && pairChanged) {
+      tasks.push(loadChart(data.from, data.to, state.selectedDays));
+    }
+    if (save) {
+      tasks.push(loadHistory());
+      showToast(`Saved ${formatAmount(data.amount, 2)} ${data.from} → ${data.to}`);
+    }
+    await Promise.all(tasks);
     renderFavourites();
   } catch (err) {
     showAlert(errEl, err.message);
   } finally {
-    btn.disabled = false;
-    btn.textContent = 'Convert Now';
+    if (save) {
+      btn.disabled = false;
+      btn.textContent = 'Convert & Save';
+    }
   }
 }
 
-async function loadChart(from, to) {
+function scheduleLivePreview() {
+  clearTimeout(state.previewTimer);
+  const amount = document.getElementById('amount-input').value;
+  syncAmountChipActive(amount);
+  state.previewTimer = setTimeout(() => {
+    runConversion({ save: false, refreshTrend: true });
+  }, 260);
+}
+
+function renderChartCanvas(data) {
+  const canvas = document.getElementById('rate-history-chart');
+  const series = data.series || [];
+  if (!series.length) return;
+
+  if (state.chartInstance) {
+    state.chartInstance.destroy();
+  }
+
+  const ctx = canvas.getContext('2d');
+  const lineColor = getCssVar('--chart-line') || '#0f766e';
+  const gridColor = getCssVar('--chart-grid') || '#f1f5f9';
+  const tickColor = getCssVar('--chart-tick') || '#6b7280';
+
+  const gradient = ctx.createLinearGradient(0, 0, 0, 225);
+  gradient.addColorStop(0, getCssVar('--chart-fill-top') || 'rgba(15, 118, 110, 0.18)');
+  gradient.addColorStop(1, getCssVar('--chart-fill-bottom') || 'rgba(15, 118, 110, 0)');
+
+  state.chartInstance = new window.Chart(ctx, {
+    type: 'line',
+    data: {
+      labels: series.map((pt) => formatShortDate(pt.date)),
+      datasets: [
+        {
+          label: `${data.from} to ${data.to}`,
+          data: series.map((pt) => pt.rate),
+          borderColor: lineColor,
+          backgroundColor: gradient,
+          borderWidth: 2.2,
+          pointRadius: series.length > 40 ? 0 : 2,
+          pointHoverRadius: 5,
+          pointBackgroundColor: lineColor,
+          fill: true,
+          tension: 0.25,
+        },
+      ],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: { mode: 'index', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          backgroundColor: '#0f172a',
+          titleColor: '#f8fafc',
+          bodyColor: '#e2e8f0',
+          padding: 10,
+          callbacks: {
+            title: (items) => {
+              const idx = items?.[0]?.dataIndex;
+              return idx !== undefined && series[idx] ? series[idx].date : '';
+            },
+            label: (context) => ` 1 ${data.from} = ${formatRate(context.parsed.y)} ${data.to}`,
+          },
+        },
+      },
+      scales: {
+        x: {
+          grid: { display: false },
+          ticks: { maxTicksLimit: 7, color: tickColor, font: { size: 11 } },
+        },
+        y: {
+          grid: { color: gridColor },
+          ticks: {
+            color: tickColor,
+            font: { family: 'JetBrains Mono, monospace', size: 11 },
+            callback: (val) => formatRate(Number(val)),
+          },
+        },
+      },
+    },
+  });
+}
+
+async function loadChart(from, to, days = state.selectedDays) {
   state.selectedPair = { from, to };
+  state.selectedDays = days;
   document.getElementById('chart-pair-title').textContent = `${from} → ${to}`;
   updateInsightButtonLabel();
+
+  for (const btn of document.querySelectorAll('.tf-btn')) {
+    btn.classList.toggle('active', Number(btn.dataset.days) === days);
+  }
+
+  document.getElementById('stat-low-label').textContent = `${days}D Low`;
+  document.getElementById('stat-high-label').textContent = `${days}D High`;
+  document.getElementById('stat-avg-label').textContent = `${days}D Avg`;
 
   const stateEl = document.getElementById('chart-state');
   const errEl = document.getElementById('chart-error');
   const statsEl = document.getElementById('chart-stats');
+  const gaugeEl = document.getElementById('range-gauge-wrap');
   const deltaEl = document.getElementById('chart-delta-pill');
   const canvas = document.getElementById('rate-history-chart');
 
   showAlert(errEl, '');
-  stateEl.textContent = 'Loading 30-day exchange rate history...';
+  stateEl.textContent = 'Loading exchange rate history...';
   stateEl.classList.remove('hidden');
   canvas.classList.add('hidden');
   statsEl.classList.add('hidden');
+  gaugeEl.classList.add('hidden');
   deltaEl.classList.add('hidden');
 
   try {
-    const params = new URLSearchParams({ from, to, days: '30' });
+    const params = new URLSearchParams({ from, to, days: String(days) });
     const data = await apiRequest(`/api/rates/history?${params.toString()}`);
+    state.lastChartData = data;
 
     document.getElementById('chart-date-range').textContent = `${data.start_date} to ${data.end_date}`;
     const stats = data.stats || {};
@@ -232,6 +390,13 @@ async function loadChart(from, to) {
       document.getElementById('stat-avg').textContent = formatRate(stats.average);
       document.getElementById('stat-latest').textContent = formatRate(stats.latest);
       statsEl.classList.remove('hidden');
+
+      const span = stats.max - stats.min;
+      const pct = span > 0 ? Math.max(0, Math.min(100, ((stats.latest - stats.min) / span) * 100)) : 50;
+      document.getElementById('range-fill').style.width = `${pct.toFixed(1)}%`;
+      document.getElementById('range-marker').style.left = `${pct.toFixed(1)}%`;
+      document.getElementById('range-gauge-pct').textContent = `Position: ${pct.toFixed(0)}%`;
+      gaugeEl.classList.remove('hidden');
     }
 
     if (typeof stats.change_percent === 'number') {
@@ -248,72 +413,54 @@ async function loadChart(from, to) {
 
     stateEl.classList.add('hidden');
     canvas.classList.remove('hidden');
-
-    if (state.chartInstance) {
-      state.chartInstance.destroy();
-    }
-
-    const ctx = canvas.getContext('2d');
-    const gradient = ctx.createLinearGradient(0, 0, 0, 220);
-    gradient.addColorStop(0, 'rgba(15, 118, 110, 0.25)');
-    gradient.addColorStop(1, 'rgba(15, 118, 110, 0.01)');
-
-    state.chartInstance = new window.Chart(ctx, {
-      type: 'line',
-      data: {
-        labels: series.map((pt) => formatShortDate(pt.date)),
-        datasets: [
-          {
-            label: `${from} to ${to}`,
-            data: series.map((pt) => pt.rate),
-            borderColor: '#0f766e',
-            backgroundColor: gradient,
-            borderWidth: 2.5,
-            pointRadius: 2,
-            pointHoverRadius: 5,
-            pointBackgroundColor: '#0f766e',
-            fill: true,
-            tension: 0.28,
-          },
-        ],
-      },
-      options: {
-        responsive: true,
-        maintainAspectRatio: false,
-        interaction: { mode: 'index', intersect: false },
-        plugins: {
-          legend: { display: false },
-          tooltip: {
-            backgroundColor: '#0f172a',
-            padding: 10,
-            callbacks: {
-              title: (items) => {
-                const idx = items?.[0]?.dataIndex;
-                return idx !== undefined && series[idx] ? series[idx].date : '';
-              },
-              label: (context) => ` 1 ${from} = ${formatRate(context.parsed.y)} ${to}`,
-            },
-          },
-        },
-        scales: {
-          x: {
-            grid: { display: false },
-            ticks: { maxTicksLimit: 7, color: '#64748b', font: { size: 11 } },
-          },
-          y: {
-            grid: { color: '#f1f5f9' },
-            ticks: {
-              color: '#64748b',
-              font: { family: 'JetBrains Mono, monospace', size: 11 },
-              callback: (val) => formatRate(Number(val)),
-            },
-          },
-        },
-      },
-    });
+    renderChartCanvas(data);
   } catch (err) {
     stateEl.classList.add('hidden');
     showAlert(errEl, err.message);
+  }
+}
+
+async function refreshTicker() {
+  const container = document.getElementById('live-ticker-list');
+  if (!container) return;
+
+  const pairs = state.favourites.length
+    ? state.favourites.slice(0, 6).map((f) => ({ from: f.from, to: f.to, rate: f.rate }))
+    : DEFAULT_TICKER_PAIRS;
+
+  try {
+    const items = await Promise.all(
+      pairs.map(async (p) => {
+        if (typeof p.rate === 'number') return p;
+        try {
+          const data = await apiRequest(`/api/rates/latest?from=${p.from}&to=${p.to}`);
+          return { from: data.from, to: data.to, rate: data.rate };
+        } catch {
+          return { from: p.from, to: p.to, rate: null };
+        }
+      })
+    );
+
+    container.innerHTML = '';
+    for (const item of items) {
+      if (item.rate === null) continue;
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'ticker-chip mono';
+      chip.innerHTML = `<span>${item.from}/${item.to}</span> <strong>${formatRate(item.rate)}</strong>`;
+      chip.addEventListener('click', () => {
+        document.getElementById('from-select').value = item.from;
+        document.getElementById('to-select').value = item.to;
+        updateSaveFavButtonState();
+        updateInsightButtonLabel();
+        runConversion({ save: false, refreshTrend: false });
+        loadChart(item.from, item.to, state.selectedDays);
+        renderFavourites();
+      });
+      container.appendChild(chip);
+    }
+  } catch {
+    // Non-blocking
   }
 }
 
@@ -326,7 +473,7 @@ function renderFavourites() {
     empty.className = 'empty-state';
 
     const msg = document.createElement('p');
-    msg.textContent = 'No favourite pairs saved yet. Add a pair above or try a quick preset:';
+    msg.textContent = 'No saved pairs yet. Add one above or pick a popular pair:';
     empty.appendChild(msg);
 
     const presetRow = document.createElement('div');
@@ -360,7 +507,9 @@ function renderFavourites() {
       document.getElementById('from-select').value = pair.from;
       document.getElementById('to-select').value = pair.to;
       updateSaveFavButtonState();
-      loadChart(pair.from, pair.to);
+      updateInsightButtonLabel();
+      runConversion({ save: false, refreshTrend: false });
+      loadChart(pair.from, pair.to, state.selectedDays);
       renderFavourites();
     });
 
@@ -413,7 +562,7 @@ function renderFavourites() {
 
     const hintSpan = document.createElement('span');
     hintSpan.className = 'fav-chart-hint';
-    hintSpan.textContent = isActive ? 'Viewing 30D Chart' : 'View 30D Chart';
+    hintSpan.textContent = isActive ? 'Viewing chart' : 'View chart';
     footer.appendChild(hintSpan);
 
     card.appendChild(footer);
@@ -431,6 +580,7 @@ async function loadFavourites() {
     const data = await apiRequest('/api/favourites');
     state.favourites = data.favourites || [];
     renderFavourites();
+    refreshTicker();
   } catch (err) {
     showAlert(errEl, err.message);
   }
@@ -444,6 +594,7 @@ async function addFavouritePair(from, to) {
       method: 'POST',
       body: JSON.stringify({ from, to }),
     });
+    showToast(`Saved ${from} → ${to}`);
     await Promise.all([loadFavourites(), refreshHealth()]);
   } catch (err) {
     showAlert(errEl, err.message);
@@ -457,6 +608,8 @@ async function deleteFavouritePair(id) {
     await apiRequest(`/api/favourites/${id}`, { method: 'DELETE' });
     state.favourites = state.favourites.filter((f) => f.id !== id);
     renderFavourites();
+    refreshTicker();
+    showToast('Removed saved pair');
   } catch (err) {
     showAlert(errEl, err.message);
   }
@@ -472,7 +625,7 @@ function renderHistory() {
     const empty = document.createElement('div');
     empty.className = 'empty-state';
     const p = document.createElement('p');
-    p.textContent = 'No conversions recorded yet. Convert an amount above to start tracking your history.';
+    p.textContent = 'No conversions recorded yet. Click "Convert & Save" above to record your first conversion.';
     empty.appendChild(p);
     container.appendChild(empty);
     return;
@@ -522,8 +675,11 @@ function renderHistory() {
       document.getElementById('from-select').value = item.from;
       document.getElementById('to-select').value = item.to;
       document.getElementById('amount-input').value = item.amount;
+      syncAmountChipActive(item.amount);
       updateSaveFavButtonState();
-      runConversion({ save: false });
+      updateInsightButtonLabel();
+      runConversion({ save: false, refreshTrend: false });
+      loadChart(item.from, item.to, state.selectedDays);
       window.scrollTo({ top: 0, behavior: 'smooth' });
     });
 
@@ -544,153 +700,49 @@ async function loadHistory() {
   }
 }
 
-async function bootstrap() {
-  const globalAlert = document.getElementById('global-alert');
-  const fromSelect = document.getElementById('from-select');
-  const toSelect = document.getElementById('to-select');
-  const favFromSelect = document.getElementById('fav-from-select');
-  const favToSelect = document.getElementById('fav-to-select');
-
-  try {
-    const currData = await apiRequest('/api/currencies');
-    state.currencies = currData.currencies || [];
-    showAlert(globalAlert, '');
-  } catch (err) {
-    showAlert(globalAlert, err.message);
-  }
-
-  populateSelect(fromSelect, state.currencies, 'INR', true);
-  populateSelect(toSelect, state.currencies, 'USD', true);
-  populateSelect(favFromSelect, state.currencies, 'INR', false);
-  populateSelect(favToSelect, state.currencies, 'EUR', false);
-
-  document.getElementById('converter-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    runConversion({ save: true });
-  });
-
-  fromSelect.addEventListener('change', () => {
-    updateSaveFavButtonState();
-    updateInsightButtonLabel();
-  });
-  toSelect.addEventListener('change', () => {
-    updateSaveFavButtonState();
-    updateInsightButtonLabel();
-  });
-
-  document.getElementById('swap-btn').addEventListener('click', () => {
-    const currentFrom = fromSelect.value;
-    const currentTo = toSelect.value;
-    fromSelect.value = currentTo;
-    toSelect.value = currentFrom;
-    updateSaveFavButtonState();
-    updateInsightButtonLabel();
-    loadChart(currentTo, currentFrom);
-    renderFavourites();
-  });
-
-  document.getElementById('save-fav-btn').addEventListener('click', () => {
-    addFavouritePair(fromSelect.value, toSelect.value);
-  });
-
-  document.getElementById('add-fav-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const btn = document.getElementById('add-fav-btn');
-    btn.disabled = true;
-    try {
-      await addFavouritePair(favFromSelect.value, favToSelect.value);
-    } finally {
-      btn.disabled = false;
-    }
-  });
-
-  document.getElementById('refresh-favs-btn').addEventListener('click', async () => {
-    await Promise.all([loadFavourites(), refreshHealth()]);
-  });
-
-  document.getElementById('clear-history-btn').addEventListener('click', async () => {
-    await apiRequest('/api/history', { method: 'DELETE' });
-    state.history = [];
-    renderHistory();
-  });
-
-  document.getElementById('ai-insight-btn').addEventListener('click', runRateInsight);
-
-  document.getElementById('ai-ask-form').addEventListener('submit', (e) => {
-    e.preventDefault();
-    runAskCopilot();
-  });
-
-  for (const chip of document.querySelectorAll('.ai-chip')) {
-    chip.addEventListener('click', () => {
-      document.getElementById('ai-ask-input').value = chip.dataset.prompt || '';
-      runAskCopilot();
-    });
-  }
-
-  updateInsightButtonLabel();
-
-  await Promise.all([
-    runConversion({ save: false }),
-    loadFavourites(),
-    loadHistory(),
-    refreshHealth(),
-  ]);
-}
-
 async function runRateInsight() {
   const from = document.getElementById('from-select').value;
   const to = document.getElementById('to-select').value;
   const amount = document.getElementById('amount-input').value || '1000';
   const btn = document.getElementById('ai-insight-btn');
   const errEl = document.getElementById('ai-insight-error');
-  const emptyEl = document.getElementById('ai-insight-empty');
   const resultEl = document.getElementById('ai-insight-result');
 
   showAlert(errEl, '');
   btn.disabled = true;
-  btn.textContent = 'Analyzing...';
+  btn.textContent = 'Checking 30D rate context...';
 
   try {
-    const params = new URLSearchParams({ from, to, amount, days: '30' });
+    const params = new URLSearchParams({
+      from,
+      to,
+      amount,
+      days: String(state.selectedDays || 30),
+    });
     const data = await apiRequest(`/api/ai/insights?${params.toString()}`);
 
-    emptyEl.classList.add('hidden');
     resultEl.classList.remove('hidden');
 
     const signalEl = document.getElementById('ai-timing-badge');
     signalEl.textContent = data.timing_signal.replaceAll('_', ' ');
     signalEl.className = `signal-pill signal-${data.timing_signal.toLowerCase()}`;
 
-    const volEl = document.getElementById('ai-volatility-badge');
-    volEl.textContent = `${data.volatility_label} VOLATILITY`;
-
-    const cacheEl = document.getElementById('ai-insight-cache');
-    cacheEl.classList.toggle('hidden', !data.cached);
+    document.getElementById('ai-volatility-badge').textContent = `${data.volatility_label} volatility`;
+    document.getElementById('ai-insight-cache').classList.toggle('hidden', !data.cached);
 
     document.getElementById('ai-insight-headline').textContent = data.headline;
     document.getElementById('ai-insight-summary').textContent = data.summary;
 
-    const m = data.metrics || {};
-    document.getElementById('ai-metric-percentile').textContent =
-      m.percentile_in_range !== null && m.percentile_in_range !== undefined
-        ? `${m.percentile_in_range}%`
-        : '—';
-    const vsAvg = m.vs_average_percent;
-    document.getElementById('ai-metric-vs-avg').textContent =
-      vsAvg !== null && vsAvg !== undefined ? `${vsAvg >= 0 ? '+' : ''}${vsAvg}%` : '—';
-    document.getElementById('ai-metric-vol').textContent =
-      m.daily_volatility_percent !== null && m.daily_volatility_percent !== undefined
-        ? `${m.daily_volatility_percent}%`
-        : '—';
-    document.getElementById('ai-metric-momentum').textContent = m.recent_momentum || 'FLAT';
-
-    const driversList = document.getElementById('ai-insight-drivers');
-    driversList.innerHTML = '';
-    for (const driver of data.key_drivers || []) {
-      const li = document.createElement('li');
-      li.textContent = driver;
-      driversList.appendChild(li);
+    const impactStrip = document.getElementById('ai-impact-strip');
+    const imp = data.impact;
+    if (imp && imp.diff_vs_low !== null && imp.diff_vs_avg !== null && imp.diff_vs_high !== null) {
+      impactStrip.textContent =
+        `Vs 30D Low: ${formatSignedDelta(imp.diff_vs_low, data.to)}  •  ` +
+        `Vs 30D Avg: ${formatSignedDelta(imp.diff_vs_avg, data.to)}  •  ` +
+        `Vs 30D High: ${formatSignedDelta(imp.diff_vs_high, data.to)}`;
+      impactStrip.classList.remove('hidden');
+    } else {
+      impactStrip.classList.add('hidden');
     }
 
     document.getElementById('ai-insight-tip').textContent = data.action_tip;
@@ -704,6 +756,69 @@ async function runRateInsight() {
   }
 }
 
+async function runCalculateBasket() {
+  const inputEl = document.getElementById('ai-calc-input');
+  const targetEl = document.getElementById('ai-calc-target');
+  const btn = document.getElementById('ai-calc-btn');
+  const errEl = document.getElementById('ai-calc-error');
+  const resultEl = document.getElementById('ai-calc-result');
+  const text = inputEl.value.trim();
+
+  if (!text) {
+    showAlert(errEl, 'Enter expenses or invoice amounts in mixed currencies, or pick an example below.');
+    return;
+  }
+
+  showAlert(errEl, '');
+  btn.disabled = true;
+  btn.textContent = 'Calculating...';
+
+  try {
+    const data = await apiRequest('/api/ai/calculate', {
+      method: 'POST',
+      body: JSON.stringify({ text, target_currency: targetEl.value }),
+    });
+
+    state.lastCalculation = data;
+    const tbody = document.getElementById('ai-calc-tbody');
+    tbody.innerHTML = '';
+
+    for (const item of data.items || []) {
+      const tr = document.createElement('tr');
+
+      const tdLabel = document.createElement('td');
+      tdLabel.textContent = item.label;
+
+      const tdOrig = document.createElement('td');
+      tdOrig.className = 'mono';
+      tdOrig.textContent = `${formatAmount(item.amount, 2)} ${item.from}`;
+
+      const tdRate = document.createElement('td');
+      tdRate.className = 'mono muted';
+      tdRate.textContent = `1 ${item.from} = ${formatRate(item.rate)} ${item.to}`;
+
+      const tdConv = document.createElement('td');
+      tdConv.className = 'mono converted-val';
+      tdConv.innerHTML = `<strong>${formatAmount(item.converted_amount, 2)}</strong> ${item.to}`;
+
+      tr.append(tdLabel, tdOrig, tdRate, tdConv);
+      tbody.appendChild(tr);
+    }
+
+    document.getElementById('ai-calc-total').textContent =
+      `${formatAmount(data.total_converted, 2)} ${data.target_currency}`;
+    document.getElementById('ai-calc-summary').textContent = data.summary;
+
+    resultEl.classList.remove('hidden');
+    refreshHealth();
+  } catch (err) {
+    showAlert(errEl, err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Calculate Total';
+  }
+}
+
 async function runAskCopilot() {
   const inputEl = document.getElementById('ai-ask-input');
   const btn = document.getElementById('ai-ask-btn');
@@ -712,13 +827,13 @@ async function runAskCopilot() {
   const question = inputEl.value.trim();
 
   if (!question) {
-    showAlert(errEl, 'Please type a question or click one of the prompt chips above.');
+    showAlert(errEl, 'Please type a question or pick one of the prompts below.');
     return;
   }
 
   showAlert(errEl, '');
   btn.disabled = true;
-  btn.textContent = 'Thinking...';
+  btn.textContent = 'Checking...';
 
   try {
     const data = await apiRequest('/api/ai/ask', {
@@ -747,15 +862,200 @@ async function runAskCopilot() {
 
     const sourcesEl = document.getElementById('ai-ask-sources');
     sourcesEl.textContent = data.grounded_sources?.length
-      ? `Grounded in: ${data.grounded_sources.join(' • ')}`
+      ? `Sources: ${data.grounded_sources.join(' • ')}`
       : '';
     refreshHealth();
   } catch (err) {
     showAlert(errEl, err.message);
   } finally {
     btn.disabled = false;
-    btn.textContent = 'Ask Gemini';
+    btn.textContent = 'Ask';
   }
+}
+
+function switchAiTab(mode) {
+  const calcTab = document.getElementById('tab-calc-btn');
+  const askTab = document.getElementById('tab-ask-btn');
+  const calcPanel = document.getElementById('panel-calc');
+  const askPanel = document.getElementById('panel-ask');
+
+  const isCalc = mode === 'calc';
+  calcTab.classList.toggle('active', isCalc);
+  askTab.classList.toggle('active', !isCalc);
+  calcTab.setAttribute('aria-selected', String(isCalc));
+  askTab.setAttribute('aria-selected', String(!isCalc));
+  calcPanel.classList.toggle('hidden', !isCalc);
+  askPanel.classList.toggle('hidden', isCalc);
+}
+
+async function bootstrap() {
+  initTheme();
+
+  const globalAlert = document.getElementById('global-alert');
+  const fromSelect = document.getElementById('from-select');
+  const toSelect = document.getElementById('to-select');
+  const favFromSelect = document.getElementById('fav-from-select');
+  const favToSelect = document.getElementById('fav-to-select');
+  const calcTargetSelect = document.getElementById('ai-calc-target');
+  const amountInput = document.getElementById('amount-input');
+
+  document.getElementById('theme-toggle-btn').addEventListener('click', () => {
+    const current = document.documentElement.getAttribute('data-theme') || 'light';
+    const next = current === 'dark' ? 'light' : 'dark';
+    applyTheme(next);
+  });
+
+  try {
+    const currData = await apiRequest('/api/currencies');
+    state.currencies = currData.currencies || [];
+    showAlert(globalAlert, '');
+  } catch (err) {
+    showAlert(globalAlert, err.message);
+  }
+
+  populateSelect(fromSelect, state.currencies, 'INR', true);
+  populateSelect(toSelect, state.currencies, 'USD', true);
+  populateSelect(favFromSelect, state.currencies, 'INR', false);
+  populateSelect(favToSelect, state.currencies, 'EUR', false);
+  populateSelect(calcTargetSelect, state.currencies, 'INR', false);
+
+  document.getElementById('converter-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    runConversion({ save: true, refreshTrend: true });
+  });
+
+  amountInput.addEventListener('input', scheduleLivePreview);
+
+  for (const chip of document.querySelectorAll('.amt-chip')) {
+    chip.addEventListener('click', () => {
+      amountInput.value = chip.dataset.amount || '1000';
+      syncAmountChipActive(amountInput.value);
+      runConversion({ save: false, refreshTrend: false });
+    });
+  }
+
+  fromSelect.addEventListener('change', () => {
+    updateSaveFavButtonState();
+    updateInsightButtonLabel();
+    runConversion({ save: false, refreshTrend: true });
+  });
+
+  toSelect.addEventListener('change', () => {
+    updateSaveFavButtonState();
+    updateInsightButtonLabel();
+    runConversion({ save: false, refreshTrend: true });
+  });
+
+  document.getElementById('swap-btn').addEventListener('click', () => {
+    const currentFrom = fromSelect.value;
+    const currentTo = toSelect.value;
+    fromSelect.value = currentTo;
+    toSelect.value = currentFrom;
+    updateSaveFavButtonState();
+    updateInsightButtonLabel();
+    runConversion({ save: false, refreshTrend: false });
+    loadChart(currentTo, currentFrom, state.selectedDays);
+    renderFavourites();
+  });
+
+  document.getElementById('copy-result-btn').addEventListener('click', async () => {
+    if (!state.lastConversion) return;
+    const text = `${formatAmount(state.lastConversion.converted_amount, 4)} ${state.lastConversion.to}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`Copied ${text}`);
+    } catch {
+      showToast('Copy unavailable in this browser');
+    }
+  });
+
+  for (const tfBtn of document.querySelectorAll('.tf-btn')) {
+    tfBtn.addEventListener('click', () => {
+      const days = Number(tfBtn.dataset.days) || 30;
+      loadChart(state.selectedPair.from, state.selectedPair.to, days);
+    });
+  }
+
+  document.getElementById('save-fav-btn').addEventListener('click', () => {
+    addFavouritePair(fromSelect.value, toSelect.value);
+  });
+
+  document.getElementById('add-fav-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById('add-fav-btn');
+    btn.disabled = true;
+    try {
+      await addFavouritePair(favFromSelect.value, favToSelect.value);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('refresh-favs-btn').addEventListener('click', async () => {
+    await Promise.all([loadFavourites(), refreshHealth()]);
+    showToast('Saved rates refreshed');
+  });
+
+  document.getElementById('clear-history-btn').addEventListener('click', async () => {
+    await apiRequest('/api/history', { method: 'DELETE' });
+    state.history = [];
+    renderHistory();
+    showToast('History cleared');
+  });
+
+  document.getElementById('ai-insight-btn').addEventListener('click', runRateInsight);
+
+  document.getElementById('tab-calc-btn').addEventListener('click', () => switchAiTab('calc'));
+  document.getElementById('tab-ask-btn').addEventListener('click', () => switchAiTab('ask'));
+
+  document.getElementById('ai-calc-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    runCalculateBasket();
+  });
+
+  for (const chip of document.querySelectorAll('.calc-chip')) {
+    chip.addEventListener('click', () => {
+      document.getElementById('ai-calc-input').value = chip.dataset.text || '';
+      if (chip.dataset.target) {
+        calcTargetSelect.value = chip.dataset.target;
+      }
+      runCalculateBasket();
+    });
+  }
+
+  document.getElementById('ai-calc-copy-btn').addEventListener('click', async () => {
+    if (!state.lastCalculation) return;
+    const text = `${formatAmount(state.lastCalculation.total_converted, 2)} ${state.lastCalculation.target_currency}`;
+    try {
+      await navigator.clipboard.writeText(text);
+      showToast(`Copied ${text}`);
+    } catch {
+      showToast('Copy unavailable in this browser');
+    }
+  });
+
+  document.getElementById('ai-ask-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    runAskCopilot();
+  });
+
+  for (const chip of document.querySelectorAll('.ai-chip')) {
+    chip.addEventListener('click', () => {
+      document.getElementById('ai-ask-input').value = chip.dataset.prompt || '';
+      runAskCopilot();
+    });
+  }
+
+  updateInsightButtonLabel();
+
+  await Promise.all([
+    runConversion({ save: false, refreshTrend: false }),
+    loadChart('INR', 'USD', 30),
+    loadFavourites(),
+    loadHistory(),
+    refreshHealth(),
+  ]);
+  refreshTicker();
 }
 
 document.addEventListener('DOMContentLoaded', bootstrap);
