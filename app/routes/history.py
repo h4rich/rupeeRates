@@ -2,41 +2,20 @@ from __future__ import annotations
 
 from fastapi import APIRouter, Request
 
-from app.schemas import ApiResponse, ClearHistoryData, ConversionHistoryListData
+from app.routes.auth import get_optional_user_id
 
 router = APIRouter(tags=["History"])
 
 
-@router.get(
-    "/api/history",
-    response_model=ApiResponse[ConversionHistoryListData],
-    summary="Get the last 20 conversions",
-    description="Returns up to the 20 most recent conversions saved automatically in SQLite, newest first.",
-)
+@router.get("/api/history", summary="Get the last 20 conversions")
 async def get_conversion_history(request: Request) -> dict:
-    db = request.app.state.db
-    history = db.list_history()
-    return {
-        "success": True,
-        "data": {
-            "history": history,
-            "count": len(history),
-        },
-    }
+    uid = get_optional_user_id(request)
+    history = request.app.state.repo.list_history(user_id=uid)
+    return {"success": True, "data": {"history": history, "count": len(history)}}
 
 
-@router.delete(
-    "/api/history",
-    response_model=ApiResponse[ClearHistoryData],
-    summary="Clear saved conversion history",
-    description="Deletes all conversion history rows from SQLite.",
-)
+@router.delete("/api/history", summary="Clear saved conversion history")
 async def clear_conversion_history(request: Request) -> dict:
-    db = request.app.state.db
-    deleted_count = db.clear_history()
-    return {
-        "success": True,
-        "data": {
-            "deleted_count": deleted_count,
-        },
-    }
+    uid = get_optional_user_id(request)
+    deleted_count = request.app.state.repo.clear_history(user_id=uid)
+    return {"success": True, "data": {"deleted_count": deleted_count}}

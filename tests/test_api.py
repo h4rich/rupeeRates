@@ -7,7 +7,8 @@ from fastapi.testclient import TestClient
 
 from app.cache import MemoryCache
 from app.config import Settings
-from app.database import Database
+from app.db.repositories import Repository
+from app.db.session import SQLDatabaseManager
 from app.main import create_app
 from app.services.frankfurter import FrankfurterService
 from app.services.gemini_advisor import GeminiFXService
@@ -84,13 +85,16 @@ def build_test_client(
 ):
     call_counts: dict[str, int] = {}
     db_path = tmp_path / "test_rupeerates.db"
+    db_url = f"sqlite:///{db_path.as_posix()}"
     settings = Settings(
+        database_url=db_url,
         db_path=db_path,
         cache_ttl_seconds=ttl_seconds,
         gemini_api_key=gemini_api_key,
     )
-    db = Database(db_path, history_limit=settings.history_limit)
-    db.init_db()
+    db_mgr = SQLDatabaseManager(db_url)
+    db_mgr.init_db()
+    db = Repository(db_mgr, history_limit=settings.history_limit)
     service = FrankfurterService(
         base_url="https://api.frankfurter.dev/v1",
         cache=MemoryCache(default_ttl_seconds=ttl_seconds),
@@ -378,11 +382,13 @@ def test_ai_missing_key_returns_friendly_503(tmp_path: Path) -> None:
 
 def test_ai_candidate_models_fallback_order(tmp_path: Path) -> None:
     _, _, service = build_test_client(tmp_path)
+    fb_mgr = SQLDatabaseManager(f"sqlite:///{(tmp_path / 'fallback.db').as_posix()}")
+    fb_mgr.init_db()
     advisor = GeminiFXService(
         api_key="dummy-key",
         model="gemini-2.5-flash",
         frankfurter=service,
-        db=Database(tmp_path / "fallback.db"),
+        db=Repository(fb_mgr),
     )
     candidates = advisor._candidate_models()
     assert candidates[0] == "gemini-2.5-flash"

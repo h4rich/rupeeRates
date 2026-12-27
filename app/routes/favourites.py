@@ -2,18 +2,19 @@ from __future__ import annotations
 
 import asyncio
 from fastapi import APIRouter, Path, Request, status
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.exceptions import AppError
-from app.schemas import (
-    ApiResponse,
-    ErrorResponse,
-    FavouriteCreateRequest,
-    FavouriteDeleteData,
-    FavouritePairItem,
-    FavouritesListData,
-)
+from app.routes.auth import get_optional_user_id
 
 router = APIRouter(tags=["Favourites"])
+
+
+class FavouriteCreateBody(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_currency: str = Field(..., alias="from", examples=["INR"])
+    to_currency: str = Field(..., alias="to", examples=["USD"])
 
 
 async def _enrich_favourite(pair: dict, service) -> dict:
@@ -23,6 +24,8 @@ async def _enrich_favourite(pair: dict, service) -> dict:
             **pair,
             "rate": rate_info["rate"],
             "date": rate_info["date"],
+            "updated_at": rate_info.get("updated_at"),
+            "provider": rate_info.get("provider"),
             "cached": rate_info["cached"],
             "cache_expires_at": rate_info["cache_expires_at"],
             "rate_error": None,
@@ -32,78 +35,46 @@ async def _enrich_favourite(pair: dict, service) -> dict:
             **pair,
             "rate": None,
             "date": None,
+            "updated_at": None,
+            "provider": None,
             "cached": False,
             "cache_expires_at": None,
             "rate_error": exc.message,
         }
 
 
-@router.get(
-    "/api/favourites",
-    response_model=ApiResponse[FavouritesListData],
-    summary="List all saved favourite pairs with live rates",
-    description="Fetches all saved favourite currency pairs from SQLite and enriches each with its live (or 10-minute cached) rate.",
-)
+@router.get("/api/favourites", summary="List saved favourite currency pairs with live rates")
 async def list_favourites(request: Request) -> dict:
-    db = request.app.state.db
+    repo = request.app.state.repo
     service = request.app.state.frankfurter
-    pairs = db.list_favourites()
-
+    uid = get_optional_user_id(request)
+    pairs = repo.list_favourites(user_id=uid)
     enriched = await asyncio.gather(*(_enrich_favourite(p, service) for p in pairs))
-    return {
-        "success": True,
-        "data": {
-            "favourites": list(enriched),
-            "count": len(enriched),
-        },
-    }
+    return {"success": True, "data": {"favourites": list(enriched), "count": len(enriched)}}
 
 
-@router.post(
-    "/api/favourites",
-    response_model=ApiResponse[FavouritePairItem],
-    status_code=status.HTTP_201_CREATED,
-    responses={
-        400: {"model": ErrorResponse, "description": "Invalid or identical currencies"},
-        409: {"model": ErrorResponse, "description": "Currency pair already saved"},
-        503: {"model": ErrorResponse, "description": "Frankfurter API unavailable"},
-    },
-    summary="Save a new favourite currency pair",
-    description="Validates both currency codes against Frankfurter supported currencies and saves the pair to SQLite.",
-)
-async def create_favourite(request: Request, body: FavouriteCreateRequest) -> dict:
-    db = request.app.state.db
+@router.post("/api/favourites", status_code=status.HTTP_201_CREATED, summary="Save a favourite currency pair")
+async def create_favourite(request: Request, body: FavouriteCreateBody) -> dict:
+    repo = request.app.state.repo
     service = request.app.state.frankfurter
+    uid = get_optional_user_id(request)
 
     from_curr = await service.validate_currency(body.from_currency, "source")
     to_curr = await service.validate_currency(body.to_currency, "target")
-
     if from_curr == to_curr:
         raise AppError(
-            f"Cannot save {from_curr} to {to_curr} as a favourite pair. Source and target currencies must be different.",
+            f"Cannot save {from_curr} to {to_curr}. Source and target currencies must be different.",
             status_code=400,
             code="IDENTICAL_CURRENCIES",
         )
 
-    created = db.add_favourite(from_curr, to_curr)
+    created = repo.add_favourite(from_curr, to_curr, user_id=uid)
     enriched = await _enrich_favourite(created, service)
     return {"success": True, "data": enriched}
 
 
-@router.delete(
-    "/api/favourites/{pair_id}",
-    response_model=ApiResponse[FavouriteDeleteData],
-    responses={
-        400: {"model": ErrorResponse, "description": "Invalid favourite pair ID"},
-        404: {"model": ErrorResponse, "description": "Favourite pair not found"},
-    },
-    summary="Delete a saved favourite currency pair",
-    description="Deletes a favourite currency pair from SQLite by its integer ID.",
-)
-async def delete_favourite(
-    request: Request,
-    pair_id: int = Path(..., ge=1, description="Integer ID of the favourite pair"),
-) -> dict:
-    db = request.app.state.db
-    deleted = db.delete_favourite(pair_id)
+@router.delete("/api/favourites/{pair_id}", summary="Delete a saved favourite currency pair")
+async def delete_favourite(request: Request, pair_id: int = Path(..., ge=1)) -> dict:
+    uid = get_optional_user_id(request)
+    deleted = request.app.state.repo.delete_favourite(pair_id, user_id=uid)
     return {"success": True, "data": deleted}

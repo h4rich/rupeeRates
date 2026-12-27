@@ -268,10 +268,16 @@ class FrankfurterService:
         }
 
     async def get_history(
-        self, raw_from: str | None, raw_to: str | None, days: int = 30
+        self,
+        raw_from: str | None,
+        raw_to: str | None,
+        days: int | None = 30,
+        range_key: str | None = None,
     ) -> dict[str, Any]:
         from_curr = await self.validate_currency(raw_from, "source")
         to_curr = await self.validate_currency(raw_to, "target")
+        if days is None:
+            days = 30
 
         if not isinstance(days, int) or days < 1 or days > 365:
             raise AppError(

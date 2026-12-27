@@ -3,19 +3,15 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from fastapi import APIRouter, Request
 
-from app.schemas import ApiResponse, HealthData
-
 router = APIRouter(tags=["System"])
 
 
 @router.get(
     "/api/health",
-    response_model=ApiResponse[HealthData],
-    summary="Health check and cache statistics",
-    description="Returns service health, SQLite connection status, 10-minute cache stats, and Gemini AI readiness.",
+    summary="Health check, database dialect, cache backend, and AI readiness",
 )
 async def health_check(request: Request) -> dict:
-    db = request.app.state.db
+    db_mgr = request.app.state.db_manager
     service = request.app.state.frankfurter
     advisor = request.app.state.ai
     return {
@@ -23,7 +19,9 @@ async def health_check(request: Request) -> dict:
         "data": {
             "status": "ok",
             "service": "rupeerates-api",
-            "database": "connected" if db.is_healthy() else "unavailable",
+            "version": request.app.state.settings.app_version,
+            "database": "connected" if db_mgr.is_healthy() else "unavailable",
+            "database_dialect": db_mgr.dialect,
             "cache": service.get_cache_stats(),
             "ai": advisor.status(),
             "timestamp": datetime.now(timezone.utc).isoformat(),
